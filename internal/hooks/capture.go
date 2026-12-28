@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -100,14 +102,14 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Truncated: truncated,
 			},
 			Path:        r.URL.Path,
-			Query:       sortedPairs(r.URL.Query()),
+			Query:       queryPairs(r.URL.RawQuery),
 			Headers:     sortedPairs(r.Header),
 			HTTPVersion: r.Proto,
 			TLS:         tlsVersionName(r.TLS),
 			ContentType: r.Header.Get("Content-Type"),
 		},
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
 	defer cancel()
 	if _, err := c.svc.Record(ctx, e, body); err != nil {
 		c.log.Error("hooks capture record failed", zap.Error(err))
@@ -149,6 +151,37 @@ func sortedPairs(m map[string][]string) []Pair {
 	return pairs
 }
 
+func queryPairs(raw string) []Pair {
+	var pairs []Pair
+	for _, part := range strings.Split(raw, "&") {
+		if part == "" {
+			continue
+		}
+		key, value, _ := strings.Cut(part, "=")
+		name, err := url.QueryUnescape(key)
+		if err != nil {
+			continue
+		}
+		val, err := url.QueryUnescape(value)
+		if err != nil {
+			continue
+		}
+		pairs = append(pairs, Pair{Name: name, Value: val})
+	}
+	return pairs
+}
+
+func addVaryOrigin(h http.Header) {
+	for _, value := range h.Values("Vary") {
+		for _, token := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "origin") {
+				return
+			}
+		}
+	}
+	h.Add("Vary", "Origin")
+}
+
 func tlsVersionName(state *tls.ConnectionState) string {
 	if state == nil {
 		return ""
@@ -157,14 +190,12 @@ func tlsVersionName(state *tls.ConnectionState) string {
 }
 
 func writeError(w http.ResponseWriter, status int, message string, cors bool) {
-	h := w.Header()
-	h.Set("Content-Type", "text/plain; charset=utf-8")
 	if cors {
+		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Add("Vary", "Origin")
 	}
-	w.WriteHeader(status)
-	_, _ = io.WriteString(w, message)
+	http.Error(w, message, status)
 }
 
 func writeResponse(ctx context.Context, w http.ResponseWriter, r *http.Request, resp Response, cors bool) {
@@ -178,7 +209,7 @@ func writeResponse(ctx context.Context, w http.ResponseWriter, r *http.Request, 
 		}
 		h.Set("Access-Control-Allow-Headers", allowHeaders)
 		h.Set("Access-Control-Max-Age", "600")
-		h.Add("Vary", "Origin")
+		addVaryOrigin(h)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -202,7 +233,7 @@ func writeResponse(ctx context.Context, w http.ResponseWriter, r *http.Request, 
 		if h.Get("Access-Control-Allow-Origin") == "" {
 			h.Set("Access-Control-Allow-Origin", "*")
 		}
-		h.Add("Vary", "Origin")
+		addVaryOrigin(h)
 	}
 	w.WriteHeader(resp.Status)
 	if r.Method == http.MethodHead || bodyless(resp.Status) {

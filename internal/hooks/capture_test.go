@@ -3,7 +3,9 @@ package hooks
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -189,11 +191,25 @@ func TestCaptureCORS(t *testing.T) {
 		t.Fatalf("Vary = %v, want the configured value kept and Origin added", got)
 	}
 
+	l.Default.Headers = []Header{
+		{Name: "Access-Control-Allow-Origin", Value: "*"},
+		{Name: "Vary", Value: "Accept-Encoding, Origin"},
+	}
+	l = captureLease(t, svc, l)
+	w = httptest.NewRecorder()
+	c.ServeHTTP(w, captureRequest(http.MethodGet, "/", nil, l))
+	if got := w.Header().Values("Vary"); len(got) != 1 || got[0] != "Accept-Encoding, Origin" {
+		t.Fatalf("Vary = %v, want exactly one line", got)
+	}
+
 	small := NewCapture(svc, 4, 512)
 	w = httptest.NewRecorder()
 	small.ServeHTTP(w, captureRequest(http.MethodPost, "/", strings.NewReader("abcdef"), l))
 	if w.Code != http.StatusRequestEntityTooLarge || w.Header().Get("Access-Control-Allow-Origin") != "*" {
 		t.Fatalf("413 under cors = %d %v", w.Code, w.Header())
+	}
+	if w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Body.String() != "request body too large\n" {
+		t.Fatalf("413 response = %v %q", w.Header(), w.Body.String())
 	}
 
 	l.CORS = false
@@ -277,6 +293,77 @@ func TestCaptureDelayEndsOnDisconnect(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the delay did not end on disconnect")
+	}
+}
+
+func TestCaptureFireAndForgetClientKeepsEvent(t *testing.T) {
+	svc := testService(t)
+	l, _ := svc.CreateLease("demo")
+	c := NewCapture(svc, 1<<20, 512)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.ServeHTTP(w, r.WithContext(contextWithLease(r.Context(), l)))
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	send := func(halfClose bool) {
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Fprint(conn, "GET /ping HTTP/1.1\r\nHost: demo.hooks.example.com\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		if !halfClose {
+			return
+		}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			tc.CloseWrite()
+		}
+		buf := make([]byte, 512)
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, _ := conn.Read(buf)
+		if !strings.Contains(string(buf[:n]), "200 OK") {
+			t.Errorf("half-close answer = %q, want 200", string(buf[:n]))
+		}
+	}
+	for i := 0; i < 50; i++ {
+		send(false)
+	}
+	for i := 0; i < 50; i++ {
+		send(true)
+	}
+
+	waitUntil(t, func() bool {
+		n, _, _ := svc.Store().Usage()
+		return n == 100
+	})
+	if n, _, _ := svc.Store().Usage(); n != 100 {
+		t.Fatalf("events stored = %d, want 100", n)
+	}
+}
+
+func TestCaptureQueryPairsInArrivalOrder(t *testing.T) {
+	svc := testService(t)
+	l, _ := svc.CreateLease("demo")
+	c := NewCapture(svc, 1<<20, 512)
+
+	w := httptest.NewRecorder()
+	c.ServeHTTP(w, captureRequest(http.MethodGet, "/p?b=1&a=%zz&c=3&x=1;y=2&d=4&d=5&e=%61&f=&g", nil, l))
+	if w.Code != 200 {
+		t.Fatalf("status = %d", w.Code)
+	}
+	e := mustList(t, svc.Store(), EventQuery{Lease: "demo"})[0]
+	want := []Pair{{Name: "b", Value: "1"}, {Name: "c", Value: "3"}, {Name: "x", Value: "1;y=2"}, {Name: "d", Value: "4"}, {Name: "d", Value: "5"}, {Name: "e", Value: "a"}, {Name: "f", Value: ""}, {Name: "g", Value: ""}}
+	if !reflect.DeepEqual(e.HTTP.Query, want) {
+		t.Fatalf("query = %+v, want %+v", e.HTTP.Query, want)
+	}
+	if e.HTTP.Target != "/p?b=1&a=%zz&c=3&x=1;y=2&d=4&d=5&e=%61&f=&g" {
+		t.Fatalf("target = %q", e.HTTP.Target)
 	}
 }
 
