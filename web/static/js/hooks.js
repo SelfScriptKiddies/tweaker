@@ -634,6 +634,14 @@ async function pollInbox() {
       hooksState.oldestId = last ? last.id : 0;
       hooksState.removalNoted = true;
       setInboxNotice("");
+      if (!hooksState.events.length) {
+        const empty = document.getElementById("inbox-empty");
+        if (empty) {
+          empty.className = "hooks-empty";
+          empty.textContent = "No requests yet.";
+          empty.classList.remove("hidden");
+        }
+      }
     }
   } finally {
     inboxPollRunning = false;
@@ -658,17 +666,30 @@ async function loadOlder() {
     const known = new Set(hooksState.events.map((e) => e.id));
     const fresh = page.filter((e) => !known.has(e.id));
     hooksState.events = hooksState.events.concat(fresh);
+    let dropped = 0;
     if (hooksState.events.length > INBOX_ROW_CAP) {
-      hooksState.events = hooksState.events.slice(0, INBOX_ROW_CAP);
+      dropped = hooksState.events.length - INBOX_ROW_CAP;
+      hooksState.events = hooksState.events.slice(hooksState.events.length - INBOX_ROW_CAP);
       hooksState.oldestId = hooksState.events[hooksState.events.length - 1].id;
-      hooksState.hasMore = true;
-    } else {
-      if (fresh.length) {
-        hooksState.oldestId = fresh[fresh.length - 1].id;
+    } else if (fresh.length) {
+      hooksState.oldestId = fresh[fresh.length - 1].id;
+    }
+    hooksState.hasMore = !!res.data.has_more;
+    let removedHeight = 0;
+    let scrollTop = 0;
+    if (dropped > 0) {
+      const rows = document.querySelectorAll("#inbox-body .event-row");
+      for (let i = 0; i < dropped && i < rows.length; i++) {
+        removedHeight += rows[i].offsetHeight;
       }
-      hooksState.hasMore = !!res.data.has_more;
+      const wrap = document.querySelector(".inbox-list-wrap");
+      scrollTop = wrap ? wrap.scrollTop : 0;
     }
     renderInbox();
+    if (dropped > 0 && scrollTop > 0) {
+      const wrap = document.querySelector(".inbox-list-wrap");
+      if (wrap) wrap.scrollTop = Math.max(0, scrollTop - removedHeight);
+    }
   } finally {
     inboxLoads--;
   }
@@ -833,18 +854,18 @@ function renderEventDetail(detail) {
     rawBtn.textContent = "Download raw";
     rawBtn.addEventListener("click", async () => {
       const url = "/api/hooks/events/" + encodeURIComponent(detail.id) + "/raw";
-      let res;
+      let blob;
       try {
-        res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (!res.ok) {
+          showDetailMessage("Could not download the event.");
+          return;
+        }
+        blob = await res.blob();
       } catch (_) {
         showDetailMessage("Could not download the event.");
         return;
       }
-      if (!res.ok) {
-        showDetailMessage("Could not download the event.");
-        return;
-      }
-      const blob = await res.blob();
       const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = blobUrl;
