@@ -5,6 +5,7 @@
     <div class="tabs">
       <div id="tab-files" class="tab active">File Share</div>
       <div id="tab-shells" class="tab">Reverse Shells</div>
+      <div id="tab-hooks" class="tab">Webhooks</div>
       <div id="tab-settings" class="tab tab-icon" title="Settings">&#9881;</div>
     </div>
     <div id="file-share" class="content">
@@ -88,6 +89,48 @@
         <div id="terminal-container"></div>
       </div>
     </div>
+    <div id="hooks" class="content hidden">
+      <div id="hooks-disabled" class="shell-info hidden">Webhooks are disabled. Set hooks.domain in the config to turn them on.</div>
+      <div id="hooks-app" class="hidden">
+        <div class="hooks-topbar">
+          <div id="lease-bar" class="lease-bar"></div>
+          <div id="hooks-status" class="hooks-status"></div>
+        </div>
+        <div id="lease-header" class="lease-header"></div>
+        <div class="hooks-tabs">
+          <button class="hooks-tab active" data-tab="inbox">Inbox</button>
+          <button class="hooks-tab" data-tab="response">Response</button>
+          <button class="hooks-tab" data-tab="dns">DNS</button>
+          <button class="hooks-tab" data-tab="zone">Zone</button>
+          <span class="hooks-tab-spacer"></span>
+          <select id="proto-filter" class="hooks-select" aria-label="Protocol filter">
+            <option value="all">All protocols</option>
+            <option value="http">HTTP</option>
+            <option value="dns">DNS</option>
+            <option value="smtp">SMTP</option>
+          </select>
+          <button id="inbox-pause" class="file-share-button" type="button">Pause</button>
+          <button id="inbox-clear" class="file-share-button" type="button">Clear</button>
+        </div>
+        <div id="hooks-inbox" class="hooks-panel">
+          <div class="inbox-layout">
+            <div class="inbox-list-wrap">
+              <table class="inbox-table">
+                <thead><tr><th>Time UTC</th><th>Proto</th><th>Source</th><th>Target</th><th>Result</th><th class="lease-col">Lease</th></tr></thead>
+                <tbody id="inbox-body"></tbody>
+              </table>
+              <div id="inbox-notice" class="hooks-notice hidden">Some older events were removed.</div>
+              <div id="inbox-empty" class="hooks-empty">No requests yet.</div>
+              <button id="inbox-older" class="file-share-button hidden" type="button">Load older</button>
+            </div>
+            <div id="event-detail" class="event-detail"><div class="hooks-empty">Select an event.</div></div>
+          </div>
+        </div>
+        <div id="hooks-response" class="hooks-panel hidden"></div>
+        <div id="hooks-dns" class="hooks-panel hidden"></div>
+        <div id="hooks-zone" class="hooks-panel hidden"></div>
+      </div>
+    </div>
     <div id="settings-panel" class="content hidden">
       <div class="settings-section">
         <label class="settings-label" for="setting-host">Host / IP for commands</label>
@@ -140,4 +183,5 @@
 <script src="/static/js/files.js"></script>
 <script src="/static/js/shells.js"></script>
 <script src="/static/js/settings.js"></script>
+<script src="/static/js/hooks.js"></script>
 {{ end }}

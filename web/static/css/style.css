@@ -34,10 +34,10 @@ body {
 .container {
   background: #fff;
   border-radius: 12px;
-  width: 90vw;
-  max-width: 1100px;
-  height: 85vh;
-  max-height: 800px;
+  width: 96vw;
+  max-width: 1600px;
+  height: 94vh;
+  max-height: none;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -709,4 +709,227 @@ body {
 .hex-hl {
   background: #ffe066;
   color: #000;
+}
+
+/* ===== Hooks ===== */
+#hooks {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#hooks.hidden {
+  display: none;
+}
+#hooks-app {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+#hooks-app.hidden {
+  display: none;
+}
+.hooks-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #eee;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.lease-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.lease-chip {
+  background: #e7e7e7;
+  border: 1px solid #ccc;
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  border-radius: 3px;
+  color: #000;
+}
+.lease-chip.active {
+  background: #000;
+  color: #fff;
+  border-color: #000;
+}
+.hooks-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 11px;
+  text-align: right;
+}
+.proto-pill {
+  display: inline-block;
+  border: 1px solid #ccc;
+  border-radius: 20px;
+  padding: 1px 8px;
+  font-size: 11px;
+  background: #fff;
+}
+.proto-pill + .proto-pill {
+  margin-left: 4px;
+}
+.proto-pill.up {
+  color: #000;
+}
+.proto-pill.down {
+  color: #888;
+}
+.proto-pill.failed {
+  color: #000;
+  border: 1px solid #000;
+}
+.lease-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.lease-header .lease-name {
+  font-weight: bold;
+  margin-right: 6px;
+}
+.hooks-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #eee;
+  flex-shrink: 0;
+}
+.hooks-tab {
+  background: #e7e7e7;
+  border: 1px solid #ccc;
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  border-radius: 3px;
+  color: #000;
+}
+.hooks-tab.active {
+  background: #000;
+  color: #fff;
+  border-color: #000;
+}
+.hooks-tab-spacer {
+  flex: 1;
+}
+.hooks-select {
+  padding: 3px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  border: 1px solid #ccc;
+  border-radius: 3px;
+  background: #fff;
+  cursor: pointer;
+  color: #000;
+}
+.hooks-panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+}
+.hooks-panel.hidden {
+  display: none;
+}
+.inbox-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+}
+.inbox-list-wrap {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.inbox-table {
+  width: 100%;
+  font-size: 12px;
+  border-collapse: collapse;
+}
+.inbox-table th {
+  position: sticky;
+  top: 0;
+  background: #fff;
+  text-align: left;
+  z-index: 1;
+  border-bottom: 1px solid #ddd;
+}
+.inbox-table th,
+.inbox-table td {
+  padding: 4px 8px;
+  white-space: nowrap;
+  border-bottom: 1px solid #f0f0f0;
+}
+.inbox-table th:nth-child(3),
+.inbox-table td:nth-child(3),
+.inbox-table th:nth-child(4),
+.inbox-table td:nth-child(4) {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lease-col {
+  display: none;
+}
+body.hooks-all .inbox-table .lease-col {
+  display: table-cell;
+}
+.event-detail {
+  overflow-y: auto;
+  padding: 12px;
+  border-left: 1px solid #eee;
+  min-width: 0;
+  min-height: 0;
+}
+.hooks-empty {
+  color: #888;
+  font-size: 12px;
+  padding: 8px 0;
+}
+.hooks-notice {
+  color: #888;
+  font-size: 11px;
+  padding: 6px 8px;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #000;
+  outline-offset: 1px;
+}
+@media (max-width: 900px) {
+  .inbox-layout {
+    grid-template-columns: 1fr;
+  }
+  .event-detail {
+    border-left: none;
+    border-top: 1px solid #eee;
+  }
 }

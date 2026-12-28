@@ -5,8 +5,10 @@ let hexHL = [];
 // === DOM ===
 const tFiles = document.getElementById("tab-files");
 const tShells = document.getElementById("tab-shells");
+const tHooks = document.getElementById("tab-hooks");
 const fsDiv = document.getElementById("file-share");
 const shDiv = document.getElementById("shell-handler");
+const hooksPanel = document.getElementById("hooks");
 const fileList = document.getElementById("file-list");
 const shellList = document.getElementById("shell-list");
 const ctxMenu = document.getElementById("ctx-menu");
@@ -44,8 +46,8 @@ function getHostname() {
 }
 
 // === Tabs ===
-const allTabs = [tFiles, tShells, tSettings];
-const allPanels = [fsDiv, shDiv, settingsDiv];
+const allTabs = [tFiles, tShells, tHooks, tSettings];
+const allPanels = [fsDiv, shDiv, hooksPanel, settingsDiv];
 
 function switchTab(tab, panel) {
   allTabs.forEach((t) => t.classList.remove("active"));
@@ -53,6 +55,7 @@ function switchTab(tab, panel) {
   tab.classList.add("active");
   panel.classList.remove("hidden");
   stopShellPolling();
+  if (typeof stopInboxPolling === "function") stopInboxPolling();
 }
 
 tFiles.onclick = () => switchTab(tFiles, fsDiv);
@@ -60,6 +63,11 @@ tShells.onclick = () => {
   switchTab(tShells, shDiv);
   loadShells();
   startShellPolling();
+};
+tHooks.onclick = () => {
+  switchTab(tHooks, hooksPanel);
+  initHooks();
+  startInboxPolling();
 };
 tSettings.onclick = () => {
   switchTab(tSettings, settingsDiv);
