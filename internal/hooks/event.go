@@ -92,20 +92,17 @@ func (e Event) Summary() EventSummary {
 	case ProtoHTTP:
 		if e.HTTP != nil {
 			base.Summary = e.HTTP.HTTPSummary
-			return base
 		}
 	case ProtoDNS:
 		if e.DNS != nil {
 			base.Summary = e.DNS.DNSSummary
-			return base
 		}
 	case ProtoSMTP:
 		if e.SMTP != nil {
 			base.Summary = e.SMTP.SMTPSummary
-			return base
 		}
 	}
-	return EventSummary{}
+	return base
 }
 
 var (

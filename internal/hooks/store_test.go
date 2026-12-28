@@ -226,3 +226,66 @@ func TestStorePersistsAcrossReopen(t *testing.T) {
 		t.Fatalf("next id = %d, want %d", next.ID, first.ID+1)
 	}
 }
+
+func TestStoreByteAccountingAfterRemovals(t *testing.T) {
+	s := testStore(t)
+	s.CreateLease("a", time.Now())
+	s.CreateLease("b", time.Now())
+	s.AddEvent(httpEvent("a"), []byte("one"))
+	s.AddEvent(httpEvent("b"), []byte("two"))
+	s.AddEvent(httpEvent("b"), nil)
+	_, before, _ := s.Usage()
+	if before == 0 {
+		t.Fatal("nothing was charged")
+	}
+
+	if err := s.DeleteEvent(999); err != ErrNotFound {
+		t.Fatalf("delete of a missing event: %v, want ErrNotFound", err)
+	}
+	if _, after, _ := s.Usage(); after != before {
+		t.Fatalf("bytes changed by a failed delete: %d to %d", before, after)
+	}
+
+	if _, err := s.ClearEvents("a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, afterA, _ := s.Usage(); afterA >= before || afterA == 0 {
+		t.Fatalf("bytes after clearing a: %d, were %d", afterA, before)
+	}
+
+	if err := s.DeleteLease("b"); err != nil {
+		t.Fatal(err)
+	}
+	if n, afterB, _ := s.Usage(); n != 0 || afterB != 0 {
+		t.Fatalf("usage after deleting b: %d events, %d bytes, want 0 and 0", n, afterB)
+	}
+}
+
+func TestStorePurgeSpansBatches(t *testing.T) {
+	s := testStore(t)
+	s.CreateLease("a", time.Now())
+	now := time.Now().UTC()
+	for i := 0; i < 1200; i++ {
+		s.AddEvent(httpEvent("a"), []byte("x"))
+	}
+
+	removed, err := s.Purge(now.Add(2*time.Hour), time.Hour, 1<<30)
+	if err != nil || removed != 1200 {
+		t.Fatalf("age purge = %d, %v, want 1200", removed, err)
+	}
+	if n, bytes, _ := s.Usage(); n != 0 || bytes != 0 {
+		t.Fatalf("usage after the age purge: %d events, %d bytes", n, bytes)
+	}
+
+	for i := 0; i < 1200; i++ {
+		s.AddEvent(httpEvent("a"), []byte("x"))
+	}
+	_, total, _ := s.Usage()
+	removed, err = s.Purge(now, 168*time.Hour, total/2)
+	if err != nil || removed < 590 || removed > 610 {
+		t.Fatalf("byte purge = %d, %v, want about 600", removed, err)
+	}
+	if _, after, _ := s.Usage(); after > total/2 {
+		t.Fatalf("bytes after the byte purge = %d, cap %d", after, total/2)
+	}
+}
