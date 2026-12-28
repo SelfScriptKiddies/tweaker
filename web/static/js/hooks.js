@@ -8,13 +8,21 @@ const hooksState = {
   tab: "inbox",
 };
 
+const HOOKS_DISABLED_MSG = "Webhooks are disabled. Set hooks.domain in the config to turn them on.";
+const HOOKS_LOADING_MSG = "Loading...";
+const HOOKS_STATUS_FAILED_MSG = "Could not load the hooks status. Open the tab again to retry.";
+
+let hooksPending = false;
+let hooksLeasesFailed = false;
+let leaseHeaderSeq = 0;
+
 async function api(method, path, body) {
-  const opts = { method: method, headers: {} };
-  if (body !== undefined) {
-    opts.headers["Content-Type"] = "application/json";
-    opts.body = JSON.stringify(body);
-  }
   try {
+    const opts = { method: method, headers: {} };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
     const res = await fetch(path, opts);
     let data = null;
     const text = await res.text();
@@ -35,6 +43,9 @@ async function loadLeases() {
   const res = await api("GET", "/api/hooks/leases");
   if (res.ok && res.data && Array.isArray(res.data.leases)) {
     hooksState.leases = res.data.leases;
+    hooksLeasesFailed = false;
+  } else {
+    hooksLeasesFailed = true;
   }
 }
 
@@ -69,6 +80,13 @@ function renderLeaseBar() {
   add.textContent = "+ New";
   add.onclick = createLease;
   bar.appendChild(add);
+
+  if (hooksLeasesFailed) {
+    const err = document.createElement("span");
+    err.className = "hooks-empty";
+    err.textContent = "Could not load leases.";
+    bar.appendChild(err);
+  }
 }
 
 async function createLease() {
@@ -82,7 +100,7 @@ async function createLease() {
     return;
   }
   await loadLeases();
-  selectLease(res.data.label);
+  if (res.data && res.data.label) selectLease(res.data.label);
 }
 
 function renderStatusLine() {
@@ -101,7 +119,8 @@ function renderStatusLine() {
   for (const name of ["https", "http", "dns", "smtp"]) {
     const proto = st.protocols ? st.protocols[name] : null;
     if (!proto) continue;
-    const status = proto.status || "down";
+    const raw = proto.status;
+    const status = raw === "up" || raw === "down" || raw === "failed" ? raw : "down";
     const pill = document.createElement("span");
     pill.className = "proto-pill " + status;
     pill.textContent = name.toUpperCase() + " " + status;
@@ -111,25 +130,36 @@ function renderStatusLine() {
   el.appendChild(pills);
 
   const usage = document.createElement("div");
-  const u = st.usage || { events: 0, bytes: 0 };
+  const u = st.usage || {};
+  const events = u.events || 0;
+  const bytes = u.bytes || 0;
   const days = Math.round((st.retention_hours || 0) / 24);
-  usage.textContent = u.events + " events, " + formatSize(u.bytes) + ", kept " + days + " days";
+  usage.textContent = events + " events, " + formatSize(bytes) + ", kept " + days + " days";
   el.appendChild(usage);
 }
 
 async function renderLeaseHeader() {
   const el = document.getElementById("lease-header");
   el.textContent = "";
+  const seq = ++leaseHeaderSeq;
   if (hooksState.selected === "all") return;
 
   const label = hooksState.selected;
   const res = await api("GET", "/api/hooks/leases/" + encodeURIComponent(label));
-  if (hooksState.selected !== label) return;
-  if (!res.ok || !res.data) return;
-  const view = res.data;
+  if (seq !== leaseHeaderSeq) return;
 
   const title = document.createElement("span");
   title.className = "lease-name";
+  if (!res.ok || !res.data) {
+    title.textContent = label;
+    el.appendChild(title);
+    const err = document.createElement("div");
+    err.className = "hooks-empty";
+    err.textContent = "Could not load the lease.";
+    el.appendChild(err);
+    return;
+  }
+  const view = res.data;
   const domain = hooksState.status ? hooksState.status.domain : "";
   title.textContent = view.label + "." + domain;
   el.appendChild(title);
@@ -194,15 +224,28 @@ function selectHooksTab(name) {
 }
 
 async function initHooks() {
-  if (hooksState.loaded) return;
-  hooksState.loaded = true;
-
-  const res = await api("GET", "/api/hooks/status");
-  hooksState.status = res.ok && res.data ? res.data : { enabled: false };
+  if (hooksState.loaded || hooksPending) return;
+  hooksPending = true;
 
   const disabled = document.getElementById("hooks-disabled");
   const app = document.getElementById("hooks-app");
+  disabled.textContent = HOOKS_LOADING_MSG;
+  disabled.classList.remove("hidden");
+
+  const res = await api("GET", "/api/hooks/status");
+  hooksPending = false;
+
+  if (!res.ok || !res.data) {
+    disabled.textContent = HOOKS_STATUS_FAILED_MSG;
+    disabled.classList.remove("hidden");
+    app.classList.add("hidden");
+    return;
+  }
+  hooksState.status = res.data;
+  hooksState.loaded = true;
+
   if (!hooksState.status.enabled) {
+    disabled.textContent = HOOKS_DISABLED_MSG;
     disabled.classList.remove("hidden");
     app.classList.add("hidden");
     return;
