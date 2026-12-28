@@ -6,6 +6,15 @@ const hooksState = {
   leases: [],
   selected: "all",
   tab: "inbox",
+  proto: "all",
+  paused: false,
+  timer: null,
+  seq: 0,
+  events: [],
+  newestId: 0,
+  oldestId: 0,
+  hasMore: false,
+  selectedEventId: null,
 };
 
 const HOOKS_DISABLED_MSG = "Webhooks are disabled. Set hooks.domain in the config to turn them on.";
@@ -15,6 +24,8 @@ const HOOKS_STATUS_FAILED_MSG = "Could not load the hooks status. Open the tab a
 let hooksPending = false;
 let hooksLeasesFailed = false;
 let leaseHeaderSeq = 0;
+let inboxLoads = 0;
+let inboxPollRunning = false;
 
 async function api(method, path, body) {
   try {
@@ -195,6 +206,8 @@ function selectLease(label) {
 
   const allMode = label === "all";
   document.body.classList.toggle("hooks-all", allMode);
+  const clearBtn = document.getElementById("inbox-clear");
+  if (clearBtn) clearBtn.classList.toggle("hidden", allMode);
   const responseTab = document.querySelector('.hooks-tab[data-tab="response"]');
   const dnsTab = document.querySelector('.hooks-tab[data-tab="dns"]');
   const zoneTab = document.querySelector('.hooks-tab[data-tab="zone"]');
@@ -220,6 +233,11 @@ function selectHooksTab(name) {
   for (const [key, id] of Object.entries(panels)) {
     const panel = document.getElementById(id);
     if (panel) panel.classList.toggle("hidden", key !== name);
+  }
+  if (name === "inbox") {
+    startInboxPolling();
+  } else {
+    stopInboxPolling();
   }
 }
 
@@ -263,10 +281,465 @@ async function initHooks() {
   selectLease(hooksState.selected);
 }
 
+function startInboxPolling() {
+  if (hooksState.timer !== null) return;
+  if (hooksState.tab !== "inbox") return;
+  const panel = document.getElementById("hooks-inbox");
+  if (!panel || panel.classList.contains("hidden")) return;
+  const app = document.getElementById("hooks-app");
+  if (!app || app.classList.contains("hidden")) return;
+  hooksState.timer = setInterval(pollInbox, 2000);
+  pollInbox();
+}
+
+function stopInboxPolling() {
+  if (hooksState.timer !== null) {
+    clearInterval(hooksState.timer);
+    hooksState.timer = null;
+  }
+}
+
+function inboxParams(extra) {
+  const parts = [];
+  if (hooksState.selected !== "all") {
+    parts.push("lease=" + encodeURIComponent(hooksState.selected));
+  }
+  if (hooksState.proto !== "all") {
+    parts.push("proto=" + encodeURIComponent(hooksState.proto));
+  }
+  for (const key of Object.keys(extra)) {
+    parts.push(key + "=" + encodeURIComponent(String(extra[key])));
+  }
+  return "/api/hooks/events?" + parts.join("&");
+}
+
+function peerSource(peer) {
+  const text = peer == null ? "" : String(peer);
+  if (text.startsWith("[")) {
+    const end = text.indexOf("]");
+    if (end > 0) return text.slice(1, end);
+  }
+  const first = text.indexOf(":");
+  if (first > 0 && first === text.lastIndexOf(":")) return text.slice(0, first);
+  return text;
+}
+
+function formatUTC(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  return d.toISOString().slice(11, 19);
+}
+
+function shortTarget(ev) {
+  const s = (ev && ev.summary) || {};
+  if (ev && ev.proto === "http") {
+    return [s.method, s.target]
+      .filter((v) => v !== undefined && v !== null && v !== "")
+      .join(" ");
+  }
+  if (ev && ev.proto === "dns") return s.name == null ? "" : String(s.name);
+  if (ev && ev.proto === "smtp") {
+    return Array.isArray(s.rcpt) ? s.rcpt.join(", ") : "";
+  }
+  return "";
+}
+
+function resultText(ev) {
+  const s = (ev && ev.summary) || {};
+  if (ev && ev.proto === "http") return s.status == null ? "" : String(s.status);
+  if (ev && ev.proto === "dns") return s.rcode == null ? "" : String(s.rcode);
+  if (ev && ev.proto === "smtp") return s.code == null ? "" : String(s.code);
+  return "";
+}
+
+function renderEventRow(ev) {
+  const tr = document.createElement("tr");
+  tr.className = "event-row" + (hooksState.selectedEventId === ev.id ? " active" : "");
+  tr.dataset.id = String(ev.id);
+
+  const timeTd = document.createElement("td");
+  timeTd.textContent = formatUTC(ev.time);
+  timeTd.title = ev.time == null ? "" : String(ev.time);
+  tr.appendChild(timeTd);
+
+  const protoTd = document.createElement("td");
+  protoTd.textContent = ev.proto == null ? "" : String(ev.proto).toUpperCase();
+  tr.appendChild(protoTd);
+
+  const sourceTd = document.createElement("td");
+  sourceTd.textContent = peerSource(ev.peer);
+  tr.appendChild(sourceTd);
+
+  const targetTd = document.createElement("td");
+  targetTd.textContent = shortTarget(ev);
+  tr.appendChild(targetTd);
+
+  const resultTd = document.createElement("td");
+  resultTd.textContent = resultText(ev);
+  tr.appendChild(resultTd);
+
+  const leaseTd = document.createElement("td");
+  leaseTd.className = "lease-col";
+  leaseTd.textContent = ev.lease == null ? "" : String(ev.lease);
+  tr.appendChild(leaseTd);
+
+  tr.addEventListener("click", () => openEvent(ev.id));
+  return tr;
+}
+
+function renderInbox() {
+  const body = document.getElementById("inbox-body");
+  if (!body) return;
+  body.textContent = "";
+  for (const ev of hooksState.events) {
+    body.appendChild(renderEventRow(ev));
+  }
+  const empty = document.getElementById("inbox-empty");
+  if (empty) empty.classList.toggle("hidden", hooksState.events.length > 0);
+  const older = document.getElementById("inbox-older");
+  if (older) older.classList.toggle("hidden", !hooksState.hasMore);
+}
+
+function showDetailMessage(text) {
+  const el = document.getElementById("event-detail");
+  if (!el) return;
+  el.textContent = "";
+  const div = document.createElement("div");
+  div.className = "hooks-empty";
+  div.textContent = text;
+  el.appendChild(div);
+}
+
+async function loadInbox() {
+  const seq = ++hooksState.seq;
+  hooksState.events = [];
+  hooksState.newestId = 0;
+  hooksState.oldestId = 0;
+  hooksState.hasMore = false;
+  hooksState.selectedEventId = null;
+  const notice = document.getElementById("inbox-notice");
+  if (notice) notice.classList.add("hidden");
+  renderInbox();
+  showDetailMessage("Select an event.");
+
+  inboxLoads++;
+  try {
+    const res = await api("GET", inboxParams({ limit: 100 }));
+    if (seq !== hooksState.seq) return;
+    if (!res.ok || !res.data || !Array.isArray(res.data.events)) {
+      renderInbox();
+      return;
+    }
+    hooksState.events = res.data.events;
+    if (hooksState.events.length) {
+      hooksState.newestId = hooksState.events[0].id;
+      hooksState.oldestId = hooksState.events[hooksState.events.length - 1].id;
+    }
+    hooksState.hasMore = !!res.data.has_more;
+    renderInbox();
+  } finally {
+    inboxLoads--;
+  }
+}
+
+function prependEvents(page) {
+  if (!page.length) return false;
+  const known = new Set(hooksState.events.map((e) => e.id));
+  const fresh = page.filter((e) => !known.has(e.id));
+  if (!fresh.length) return false;
+  hooksState.events = fresh.concat(hooksState.events);
+  if (!hooksState.newestId || fresh[0].id > hooksState.newestId) {
+    hooksState.newestId = fresh[0].id;
+  }
+  if (!hooksState.oldestId) {
+    hooksState.oldestId = hooksState.events[hooksState.events.length - 1].id;
+  }
+  return true;
+}
+
+async function pollInbox() {
+  if (hooksState.paused) return;
+  if (hooksState.tab !== "inbox") return;
+  const panel = document.getElementById("hooks-inbox");
+  if (!panel || panel.classList.contains("hidden")) return;
+  if (inboxLoads > 0 || inboxPollRunning) return;
+  inboxPollRunning = true;
+  const seq = hooksState.seq;
+  try {
+    let after = hooksState.newestId;
+    let changed = false;
+    while (true) {
+      const res = await api("GET", inboxParams({ after: after, limit: 500 }));
+      if (seq !== hooksState.seq) return;
+      if (!res.ok || !res.data || !Array.isArray(res.data.events)) return;
+      const page = res.data.events.slice().sort((a, b) => b.id - a.id);
+      if (!page.length) break;
+      const newest = page[0].id;
+      if (prependEvents(page)) changed = true;
+      if (!res.data.has_more || newest <= after) break;
+      after = newest;
+    }
+    if (changed) renderInbox();
+    if (seq !== hooksState.seq) return;
+    const notice = document.getElementById("inbox-notice");
+    if (!hooksState.oldestId || !notice || !notice.classList.contains("hidden")) return;
+    const check = await api("GET", "/api/hooks/events/" + encodeURIComponent(hooksState.oldestId));
+    if (seq !== hooksState.seq) return;
+    if (check.status === 404) {
+      notice.classList.remove("hidden");
+      const last = hooksState.events[hooksState.events.length - 1];
+      hooksState.oldestId = last ? last.id : 0;
+    }
+  } finally {
+    inboxPollRunning = false;
+  }
+}
+
+async function loadOlder() {
+  if (!hooksState.oldestId) return;
+  const seq = ++hooksState.seq;
+  const before = hooksState.oldestId;
+  inboxLoads++;
+  try {
+    const res = await api("GET", inboxParams({ before: before, limit: 100 }));
+    if (seq !== hooksState.seq) return;
+    if (!res.ok || !res.data || !Array.isArray(res.data.events)) return;
+    const page = res.data.events.slice().sort((a, b) => b.id - a.id);
+    const known = new Set(hooksState.events.map((e) => e.id));
+    const fresh = page.filter((e) => !known.has(e.id));
+    hooksState.events = hooksState.events.concat(fresh);
+    if (fresh.length) {
+      hooksState.oldestId = fresh[fresh.length - 1].id;
+    }
+    hooksState.hasMore = !!res.data.has_more;
+    renderInbox();
+  } finally {
+    inboxLoads--;
+  }
+}
+
+async function openEvent(id) {
+  hooksState.selectedEventId = id;
+  document.querySelectorAll("#inbox-body .event-row").forEach((row) => {
+    row.classList.toggle("active", row.dataset.id === String(id));
+  });
+  showDetailMessage("Loading...");
+  const res = await api("GET", "/api/hooks/events/" + encodeURIComponent(id));
+  if (hooksState.selectedEventId !== id) return;
+  if (!res.ok || !res.data) {
+    showDetailMessage("Could not load the event.");
+    return;
+  }
+  renderEventDetail(res.data);
+}
+
+function renderPairs(pairs) {
+  const table = document.createElement("table");
+  table.className = "kv-table";
+  const textOf = (v) => (v === undefined || v === null ? "" : String(v));
+  for (const pair of pairs || []) {
+    const tr = document.createElement("tr");
+    const name = document.createElement("td");
+    name.textContent = textOf(pair && pair.name);
+    const value = document.createElement("td");
+    value.textContent = textOf(pair && pair.value);
+    tr.appendChild(name);
+    tr.appendChild(value);
+    table.appendChild(tr);
+  }
+  return table;
+}
+
+function buildBodyView(body) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "event-body";
+  if (!body) return wrapper;
+  if (body.omitted) {
+    const notice = document.createElement("div");
+    notice.className = "hooks-empty";
+    notice.textContent = "Body not included. Use Download raw.";
+    wrapper.appendChild(notice);
+    return wrapper;
+  }
+  if (body.encoding === "base64") {
+    let bytes;
+    try {
+      const raw = atob(body.data || "");
+      bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    } catch (_) {
+      const err = document.createElement("div");
+      err.className = "hooks-empty";
+      err.textContent = "Could not decode the body.";
+      wrapper.appendChild(err);
+      return wrapper;
+    }
+    wrapper.insertAdjacentHTML("beforeend", buildHexHTML(bytes, 0));
+    return wrapper;
+  }
+  const pre = document.createElement("pre");
+  pre.textContent = body.data == null ? "" : String(body.data);
+  wrapper.appendChild(pre);
+  return wrapper;
+}
+
+function renderEventDetail(detail) {
+  const el = document.getElementById("event-detail");
+  if (!el) return;
+  el.textContent = "";
+  const proto = detail.proto;
+
+  if (proto === "http") {
+    const http = detail.http || {};
+    const rows = [
+      { name: "Method", value: http.method },
+      { name: "Path", value: http.path },
+      { name: "Status", value: http.status },
+      { name: "Route", value: http.route },
+      { name: "Size", value: http.size },
+      { name: "Truncated", value: http.truncated ? "yes" : "no" },
+      { name: "Source", value: peerSource(detail.peer) },
+      { name: "HTTP version", value: http.http_version },
+      { name: "TLS", value: http.tls },
+      { name: "Content type", value: http.content_type },
+    ];
+    el.appendChild(renderPairs(rows));
+
+    const tabs = document.createElement("div");
+    tabs.className = "detail-tabs";
+    const content = document.createElement("div");
+    const defs = [
+      { label: "Headers", build: () => renderPairs(http.headers || []) },
+      { label: "Query", build: () => renderPairs(http.query || []) },
+      { label: "Body", build: () => buildBodyView(detail.body) },
+    ];
+    const buttons = [];
+    const show = (index) => {
+      buttons.forEach((btn, i) => btn.classList.toggle("active", i === index));
+      content.textContent = "";
+      content.appendChild(defs[index].build());
+    };
+    defs.forEach((def, index) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "detail-tab";
+      btn.textContent = def.label;
+      btn.addEventListener("click", () => show(index));
+      buttons.push(btn);
+      tabs.appendChild(btn);
+    });
+    el.appendChild(tabs);
+    el.appendChild(content);
+    show(0);
+  } else {
+    const data = detail[proto] || {};
+    let rows;
+    if (proto === "dns") {
+      rows = [
+        { name: "Name", value: data.name },
+        { name: "Type", value: data.type },
+        { name: "Transport", value: data.transport },
+        { name: "RCode", value: data.rcode },
+        { name: "Answers", value: Array.isArray(data.answers) ? data.answers.join(", ") : data.answers },
+        { name: "Truncated", value: data.truncated ? "yes" : "no" },
+        { name: "Source", value: peerSource(detail.peer) },
+      ];
+    } else if (proto === "smtp") {
+      rows = [
+        { name: "From", value: data.from },
+        { name: "Recipients", value: Array.isArray(data.rcpt) ? data.rcpt.join(", ") : data.rcpt },
+        { name: "Helo", value: data.helo },
+        { name: "Size", value: data.size },
+        { name: "Subject", value: data.subject },
+        { name: "Code", value: data.code },
+        { name: "TLS", value: data.tls ? "yes" : "no" },
+        { name: "Source", value: peerSource(detail.peer) },
+      ];
+    } else {
+      rows = [];
+    }
+    el.appendChild(renderPairs(rows));
+    const pre = document.createElement("pre");
+    const summary = detail.summary !== undefined ? detail.summary : data;
+    pre.textContent = JSON.stringify(summary, null, 2);
+    el.appendChild(pre);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "detail-actions";
+  if (proto !== "dns") {
+    const rawBtn = document.createElement("button");
+    rawBtn.type = "button";
+    rawBtn.className = "file-share-button";
+    rawBtn.textContent = "Download raw";
+    rawBtn.addEventListener("click", () => {
+      window.location.href = "/api/hooks/events/" + encodeURIComponent(detail.id) + "/raw";
+    });
+    actions.appendChild(rawBtn);
+  }
+  const deleteBtn = document.createElement("button");
+  deleteBtn.type = "button";
+  deleteBtn.className = "file-share-button";
+  deleteBtn.textContent = "Delete";
+  deleteBtn.addEventListener("click", async () => {
+    if (!confirm("Delete event " + detail.id + "?")) return;
+    const res = await api("DELETE", "/api/hooks/events/" + encodeURIComponent(detail.id));
+    if (!res.ok && res.status !== 404) {
+      alert(res.data && res.data.error ? res.data.error : "Failed to delete event");
+      return;
+    }
+    hooksState.events = hooksState.events.filter((e) => e.id !== detail.id);
+    if (hooksState.events.length) {
+      hooksState.newestId = hooksState.events[0].id;
+      hooksState.oldestId = hooksState.events[hooksState.events.length - 1].id;
+    } else {
+      hooksState.newestId = 0;
+      hooksState.oldestId = 0;
+    }
+    if (hooksState.selectedEventId === detail.id) {
+      hooksState.selectedEventId = null;
+      showDetailMessage("Select an event.");
+    }
+    renderInbox();
+  });
+  actions.appendChild(deleteBtn);
+  el.appendChild(actions);
+}
+
+async function clearLeaseEvents() {
+  if (hooksState.selected === "all") return;
+  if (!confirm("Clear all events for " + hooksState.selected + "?")) return;
+  const res = await api("DELETE", "/api/hooks/events?lease=" + encodeURIComponent(hooksState.selected));
+  if (!res.ok) {
+    alert(res.data && res.data.error ? res.data.error : "Failed to clear events");
+    return;
+  }
+  await loadInbox();
+}
+
 document.querySelectorAll(".hooks-tab").forEach((btn) => {
   btn.addEventListener("click", () => selectHooksTab(btn.dataset.tab));
 });
 
-function startInboxPolling() {}
-function stopInboxPolling() {}
-function loadInbox() {}
+const protoFilterEl = document.getElementById("proto-filter");
+if (protoFilterEl) {
+  protoFilterEl.addEventListener("change", () => {
+    hooksState.proto = protoFilterEl.value;
+    loadInbox();
+  });
+}
+
+const pauseBtnEl = document.getElementById("inbox-pause");
+if (pauseBtnEl) {
+  pauseBtnEl.addEventListener("click", () => {
+    hooksState.paused = !hooksState.paused;
+    pauseBtnEl.textContent = hooksState.paused ? "Resume" : "Pause";
+    if (!hooksState.paused) pollInbox();
+  });
+}
+
+const clearBtnEl = document.getElementById("inbox-clear");
+if (clearBtnEl) clearBtnEl.addEventListener("click", clearLeaseEvents);
+
+const olderBtnEl = document.getElementById("inbox-older");
+if (olderBtnEl) olderBtnEl.addEventListener("click", loadOlder);

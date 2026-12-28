@@ -911,6 +911,73 @@ body.hooks-all .inbox-table .lease-col {
   min-width: 0;
   min-height: 0;
 }
+.event-row {
+  cursor: pointer;
+}
+.event-row:hover {
+  background: #f0f0f0;
+}
+.event-row.active,
+.event-row.active:hover {
+  background: #000;
+  color: #fff;
+}
+.kv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.kv-table td {
+  padding: 3px 6px;
+  border-bottom: 1px solid #f0f0f0;
+  vertical-align: top;
+  word-break: break-word;
+}
+.kv-table td:first-child {
+  width: 130px;
+  max-width: 40%;
+  color: #888;
+  white-space: nowrap;
+}
+.detail-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #eee;
+}
+.detail-tab {
+  background: #f0f0f0;
+  border: 1px dashed #000;
+  border-radius: 30px;
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  color: #000;
+  cursor: pointer;
+}
+.detail-tab.active {
+  background: #000;
+  color: #fff;
+  border-color: #000;
+}
+.detail-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid #eee;
+}
+.event-detail pre {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12px;
+}
+.event-body {
+  overflow-x: auto;
+}
 .hooks-empty {
   color: #888;
   font-size: 12px;
