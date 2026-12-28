@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +13,17 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
+
+type seqRandReader struct {
+	chunks [][]byte
+	calls  int
+}
+
+func (r *seqRandReader) Read(p []byte) (int, error) {
+	chunk := r.chunks[r.calls%len(r.chunks)]
+	r.calls++
+	return copy(p, chunk), nil
+}
 
 func testHooksConfig(dbPath string) config.HooksConfig {
 	return config.HooksConfig{
@@ -114,6 +126,9 @@ func TestServiceStoreFailure(t *testing.T) {
 	if svc.RecordAsync(Event{Lease: "demo"}, nil) {
 		t.Fatal("RecordAsync accepted without a store")
 	}
+	if svc.Dropped() != 0 {
+		t.Fatalf("Dropped() without a writer = %d, want 0", svc.Dropped())
+	}
 	if _, err := svc.CreateLease("demo"); !errors.Is(err, ErrStoreUnavailable) {
 		t.Fatalf("CreateLease without a store = %v, want ErrStoreUnavailable", err)
 	}
@@ -140,6 +155,63 @@ func TestServiceRecord(t *testing.T) {
 		n, _, _ := svc.Store().Usage()
 		return n == 2
 	})
+	if err := svc.writer.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if svc.RecordAsync(httpEvent("demo"), nil) {
+		t.Fatal("RecordAsync accepted after the writer stopped")
+	}
+	if got := svc.Dropped(); got != 1 {
+		t.Fatalf("Dropped() = %d, want 1", got)
+	}
+}
+
+func TestServiceCreateLeaseRedrawsCollisions(t *testing.T) {
+	svc := testService(t)
+	if _, err := svc.CreateLease("01020304"); err != nil {
+		t.Fatal(err)
+	}
+	old := rand.Reader
+	defer func() { rand.Reader = old }()
+
+	seq := &seqRandReader{chunks: [][]byte{{1, 2, 3, 4}, {5, 6, 7, 8}}}
+	rand.Reader = seq
+	l, err := svc.CreateLease("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Label != "05060708" || seq.calls != 2 {
+		t.Fatalf("label = %q after %d draws, want 05060708 after 2", l.Label, seq.calls)
+	}
+
+	again := &seqRandReader{chunks: [][]byte{{5, 6, 7, 8}}}
+	rand.Reader = again
+	if _, err := svc.CreateLease(""); !errors.Is(err, ErrLeaseTaken) {
+		t.Fatalf("CreateLease with every draw colliding = %v, want ErrLeaseTaken", err)
+	}
+	if again.calls != 8 {
+		t.Fatalf("draws = %d, want 8", again.calls)
+	}
+}
+
+func TestServiceShutdownPurgeLoopBudget(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	svc := &Service{log: zap.New(core), stopCh: make(chan struct{}), loopDone: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		svc.Shutdown(ctx)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown did not respect the context budget")
+	}
+	if logs.Len() != 1 {
+		t.Fatalf("warnings = %d, want 1", logs.Len())
+	}
 }
 
 func TestServicePurgesOldEvents(t *testing.T) {

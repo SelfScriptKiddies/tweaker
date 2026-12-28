@@ -141,6 +141,9 @@ func main() {
 				close(stop)
 				return
 			}
+			if cfg.Hooks.TLSCert == "" {
+				continue
+			}
 			r := rt.Load()
 			if r == nil {
 				continue

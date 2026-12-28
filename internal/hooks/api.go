@@ -30,8 +30,9 @@ type Limits struct {
 }
 
 type Usage struct {
-	Events int64 `json:"events"`
-	Bytes  int64 `json:"bytes"`
+	Events  int64 `json:"events"`
+	Bytes   int64 `json:"bytes"`
+	Dropped int64 `json:"dropped"`
 }
 
 type Status struct {
@@ -108,6 +109,7 @@ func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 			MaxMessageBytes: cfg.MaxMessageBytes,
 			MaxStoreBytes:   cfg.MaxStoreBytes,
 		},
+		Usage: Usage{Dropped: s.Dropped()},
 	}
 	if s.store == nil {
 		st.Store = StoreState{Status: "failed"}
@@ -124,7 +126,8 @@ func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.Store = StoreState{Status: "ok"}
-	st.Usage = Usage{Events: events, Bytes: bytes}
+	st.Usage.Events = events
+	st.Usage.Bytes = bytes
 	writeJSON(w, http.StatusOK, st)
 }
 

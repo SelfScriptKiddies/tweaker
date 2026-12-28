@@ -59,8 +59,8 @@ func TestNewSetsServerLimits(t *testing.T) {
 	}
 	defer s.Close()
 
-	if s.srv.ReadHeaderTimeout != 10*time.Second || s.srv.IdleTimeout != 120*time.Second || s.srv.MaxHeaderBytes != 64<<10 {
-		t.Fatalf("limits = %v %v %v", s.srv.ReadHeaderTimeout, s.srv.IdleTimeout, s.srv.MaxHeaderBytes)
+	if s.srv.ReadHeaderTimeout != 10*time.Second || s.srv.IdleTimeout != 120*time.Second || s.srv.MaxHeaderBytes != 64<<10 || s.TLSHandshakeTimeout != 10*time.Second {
+		t.Fatalf("limits = %v %v %v %v", s.srv.ReadHeaderTimeout, s.srv.IdleTimeout, s.srv.MaxHeaderBytes, s.TLSHandshakeTimeout)
 	}
 	if s.srv.ReadTimeout != 0 || s.srv.WriteTimeout != 0 {
 		t.Fatalf("a read or write deadline is set: %v %v", s.srv.ReadTimeout, s.srv.WriteTimeout)

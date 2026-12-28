@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -12,8 +13,10 @@ import (
 	"time"
 
 	"github.com/SelfScriptKiddies/tweaker/internal/testutil"
+	"github.com/SelfScriptKiddies/tweaker/internal/webserver"
 	bolt "go.etcd.io/bbolt"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func freePort(t *testing.T) string {
@@ -148,6 +151,48 @@ func TestRuntimeTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.Shutdown(context.Background())
+}
+
+func TestRuntimeServeResult(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	rt := &Runtime{Router: &HostRouter{}, log: zap.New(core)}
+	rt.Router.SetTLSUp(true)
+	addr := "127.0.0.1:8443"
+
+	rt.handleServeResult("http", addr, errors.New("boom"))
+	if !rt.Router.tlsUp.Load() {
+		t.Fatal("an http error changed the tls state")
+	}
+	entries := logs.FilterMessage("Hooks server error").All()
+	if len(entries) != 1 {
+		t.Fatalf("serve errors = %d, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if fields["listener"] != "http" || fields["addr"] != addr || fields["error"] == nil {
+		t.Fatalf("serve error fields = %v", fields)
+	}
+
+	rt.handleServeResult("https", addr, errors.New("tls died"))
+	if rt.Router.tlsUp.Load() {
+		t.Fatal("a dead https listener left the redirect on")
+	}
+	if n := logs.FilterMessage("HTTPS listener stopped, plain port serves the management host again").Len(); n != 1 {
+		t.Fatalf("fallback logs = %d, want 1", n)
+	}
+
+	rt.Router.SetTLSUp(true)
+	rt.handleServeResult("https", addr, http.ErrServerClosed)
+	if !rt.Router.tlsUp.Load() {
+		t.Fatal("server closed released the redirect")
+	}
+	rt.handleServeResult("https", addr, webserver.ErrStopTimedOut)
+	if !rt.Router.tlsUp.Load() {
+		t.Fatal("stop timeout released the redirect")
+	}
+	rt.handleServeResult("https", addr, nil)
+	if !rt.Router.tlsUp.Load() {
+		t.Fatal("a clean stop released the redirect")
+	}
 }
 
 func TestRuntimeBindErrorClosesListeners(t *testing.T) {

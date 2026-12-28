@@ -12,9 +12,10 @@ import (
 var ErrStopTimedOut = errors.New("grace period expired before all connections closed")
 
 type Server struct {
-	ln    net.Listener
-	srv   *http.Server
-	grace time.Duration
+	ln                  net.Listener
+	srv                 *http.Server
+	grace               time.Duration
+	TLSHandshakeTimeout time.Duration
 }
 
 type Option func(*Server)
@@ -30,12 +31,15 @@ func New(addr string, h http.Handler, opts ...Option) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// http.Server derives the TLS handshake deadline from ReadHeaderTimeout.
+	const tlsHandshakeTimeout = 10 * time.Second
 	s := &Server{
-		ln:    ln,
-		grace: 10 * time.Second,
+		ln:                  ln,
+		grace:               10 * time.Second,
+		TLSHandshakeTimeout: tlsHandshakeTimeout,
 		srv: &http.Server{
 			Handler:           h,
-			ReadHeaderTimeout: 10 * time.Second,
+			ReadHeaderTimeout: tlsHandshakeTimeout,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    64 * 1024,
 		},

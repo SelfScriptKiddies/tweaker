@@ -89,11 +89,24 @@ func (s *Service) CreateLease(label string) (Lease, error) {
 	}
 	label = NormalizeLabel(label)
 	if label == "" {
-		var err error
-		label, err = RandomLabel()
-		if err != nil {
-			return Lease{}, err
+		for i := 0; i < 8; i++ {
+			candidate, err := RandomLabel()
+			if err != nil {
+				return Lease{}, err
+			}
+			if err := ValidateLabel(candidate, s.reservedLabels()...); err != nil {
+				return Lease{}, err
+			}
+			l, err := s.store.CreateLease(candidate, time.Now().UTC())
+			if errors.Is(err, ErrLeaseTaken) {
+				continue
+			}
+			if err != nil {
+				return Lease{}, err
+			}
+			return l, nil
 		}
+		return Lease{}, ErrLeaseTaken
 	}
 	if err := ValidateLabel(label, s.reservedLabels()...); err != nil {
 		return Lease{}, err
@@ -146,6 +159,13 @@ func (s *Service) RecordAsync(e Event, body []byte) bool {
 	return s.writer.SubmitAsync(e, body)
 }
 
+func (s *Service) Dropped() int64 {
+	if s.writer == nil {
+		return 0
+	}
+	return s.writer.Dropped()
+}
+
 func (s *Service) SetProto(name string, st ProtoState) {
 	s.protoMu.Lock()
 	s.protos[name] = st
@@ -172,7 +192,11 @@ func (s *Service) Shutdown(ctx context.Context) {
 	s.shutdownOnce.Do(func() {
 		if s.stopCh != nil {
 			close(s.stopCh)
-			<-s.loopDone
+			select {
+			case <-s.loopDone:
+			case <-ctx.Done():
+				s.log.Warn("hooks purge loop did not stop before the shutdown deadline")
+			}
 		}
 		if s.writer != nil {
 			if err := s.writer.Stop(ctx); err != nil {

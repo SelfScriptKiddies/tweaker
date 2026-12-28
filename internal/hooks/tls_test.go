@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/SelfScriptKiddies/tweaker/internal/testutil"
@@ -17,7 +18,7 @@ func TestCertReloader(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert, err := r.GetCertificate(nil)
-	if err != nil || cert == nil || cert.Leaf.DNSNames[0] != "*.hooks.example.com" {
+	if err != nil || cert == nil || cert.Leaf == nil || cert.Leaf.DNSNames[0] != "*.hooks.example.com" {
 		t.Fatalf("GetCertificate = %v, %v", cert, err)
 	}
 	if r.TLSConfig().MinVersion != tls.VersionTLS12 {
@@ -28,21 +29,30 @@ func TestCertReloader(t *testing.T) {
 	if err := r.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	if cert, _ = r.GetCertificate(nil); cert.Leaf.DNSNames[0] != "other.example.com" {
-		t.Fatalf("certificate was not reloaded: %v", cert.Leaf.DNSNames)
+	cert, err = r.GetCertificate(nil)
+	if err != nil || cert == nil || cert.Leaf == nil || cert.Leaf.DNSNames[0] != "other.example.com" {
+		t.Fatalf("certificate was not reloaded: %v, %v", cert, err)
 	}
 
 	os.Remove(keyPath)
 	if err := r.Reload(); err == nil {
 		t.Fatal("Reload succeeded without a key")
+	} else if !strings.Contains(err.Error(), "load certificate "+certPath+" and "+keyPath+": ") {
+		t.Fatalf("Reload error = %v, want the wrapped load failure", err)
 	}
-	if cert, _ = r.GetCertificate(nil); cert.Leaf.DNSNames[0] != "other.example.com" {
+	cert, err = r.GetCertificate(nil)
+	if err != nil || cert == nil || cert.Leaf == nil || cert.Leaf.DNSNames[0] != "other.example.com" {
 		t.Fatal("a failed reload changed the served certificate")
 	}
 }
 
 func TestNewCertReloaderRejectsMissingFiles(t *testing.T) {
-	if _, err := NewCertReloader(filepath.Join(t.TempDir(), "nope.crt"), "nope.key"); err == nil {
+	cert, key := filepath.Join(t.TempDir(), "nope.crt"), "nope.key"
+	_, err := NewCertReloader(cert, key)
+	if err == nil {
 		t.Fatal("missing files accepted")
+	}
+	if !strings.Contains(err.Error(), "load certificate "+cert+" and "+key+": ") {
+		t.Fatalf("NewCertReloader error = %v, want the wrapped load failure", err)
 	}
 }

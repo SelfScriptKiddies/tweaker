@@ -3,6 +3,7 @@ package hooks
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"sync"
 )
 
@@ -24,12 +25,12 @@ func NewCertReloader(certFile, keyFile string) (*CertReloader, error) {
 func (r *CertReloader) Reload() error {
 	cert, err := tls.LoadX509KeyPair(r.certFile, r.keyFile)
 	if err != nil {
-		return err
+		return fmt.Errorf("load certificate %s and %s: %w", r.certFile, r.keyFile, err)
 	}
 	if cert.Leaf == nil {
 		leaf, err := x509.ParseCertificate(cert.Certificate[0])
 		if err != nil {
-			return err
+			return fmt.Errorf("parse certificate %s: %w", r.certFile, err)
 		}
 		cert.Leaf = leaf
 	}

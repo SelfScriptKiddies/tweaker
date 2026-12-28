@@ -88,24 +88,36 @@ func (rt *Runtime) Start() {
 		fields = append(fields, zap.String("https", rt.secure.Addr().String()))
 	}
 	rt.log.Info("Hooks runtime started", fields...)
-	rt.serve(rt.plain, rt.plainStop)
+	rt.serve("http", rt.plain, rt.plainStop)
 	if rt.secure != nil {
-		rt.serve(rt.secure, rt.secureStop)
+		rt.serve("https", rt.secure, rt.secureStop)
 	}
 }
 
-func (rt *Runtime) serve(srv *webserver.Server, stop <-chan struct{}) {
+func (rt *Runtime) serve(name string, srv *webserver.Server, stop <-chan struct{}) {
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
-		if err := srv.Serve(stop); err != nil {
-			if errors.Is(err, webserver.ErrStopTimedOut) {
-				rt.log.Warn("Grace period expired, remaining connections closed")
-			} else {
-				rt.log.Error("Hooks server error", zap.Error(err))
-			}
-		}
+		rt.handleServeResult(name, srv.Addr().String(), srv.Serve(stop))
 	}()
+}
+
+func (rt *Runtime) handleServeResult(name, addr string, err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, webserver.ErrStopTimedOut) {
+		rt.log.Warn("Grace period expired, remaining connections closed",
+			zap.String("listener", name), zap.String("addr", addr))
+		return
+	}
+	rt.log.Error("Hooks server error",
+		zap.String("listener", name), zap.String("addr", addr), zap.Error(err))
+	if name == "https" && !errors.Is(err, http.ErrServerClosed) {
+		rt.Router.SetTLSUp(false)
+		rt.log.Error("HTTPS listener stopped, plain port serves the management host again",
+			zap.String("addr", addr), zap.Error(err))
+	}
 }
 
 func (rt *Runtime) ReloadCert() error {

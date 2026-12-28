@@ -73,8 +73,15 @@ func TestAPIStatus(t *testing.T) {
 	if st.Protocols["dns"].Status != "failed" || st.Protocols["dns"].Error != "boom" || len(st.Protocols) != 4 {
 		t.Fatalf("protocols = %+v", st.Protocols)
 	}
-	if st.Usage.Events != 0 {
+	if st.Usage.Events != 0 || st.Usage.Dropped != 0 {
 		t.Fatalf("usage = %+v", st.Usage)
+	}
+	var raw struct {
+		Usage map[string]any `json:"usage"`
+	}
+	decode(t, w, &raw)
+	if v, ok := raw.Usage["dropped"]; !ok || v != float64(0) {
+		t.Fatalf("usage dropped = %v, present = %v, want 0", v, ok)
 	}
 }
 
