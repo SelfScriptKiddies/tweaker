@@ -1,0 +1,295 @@
+package hooks
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go.uber.org/zap"
+)
+
+func newTestAPI(t *testing.T) (*Service, *http.ServeMux) {
+	t.Helper()
+	svc := testService(t)
+	mux := http.NewServeMux()
+	svc.Register(mux)
+	return svc, mux
+}
+
+func call(t *testing.T, mux http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	var r *http.Request
+	if body == "" {
+		r = httptest.NewRequest(method, path, nil)
+	} else {
+		r = httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	return w
+}
+
+func decode(t *testing.T, w *httptest.ResponseRecorder, v any) {
+	t.Helper()
+	if err := json.Unmarshal(w.Body.Bytes(), v); err != nil {
+		t.Fatalf("decode %q: %v", w.Body.String(), err)
+	}
+}
+
+func TestAPIStatusDisabled(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterDisabled(mux)
+
+	w := call(t, mux, http.MethodGet, "/api/hooks/status", "")
+	var got map[string]any
+	decode(t, w, &got)
+	if w.Code != 200 || got["enabled"] != false {
+		t.Fatalf("status = %d %s", w.Code, w.Body.String())
+	}
+	if w := call(t, mux, http.MethodGet, "/api/hooks/leases", ""); w.Code != 404 {
+		t.Fatalf("leases while disabled = %d, want 404", w.Code)
+	}
+}
+
+func TestAPIStatus(t *testing.T) {
+	svc, mux := newTestAPI(t)
+	svc.SetProto("dns", ProtoState{Enabled: true, Addr: ":53", Status: "failed", Error: "boom"})
+
+	w := call(t, mux, http.MethodGet, "/api/hooks/status", "")
+	var st Status
+	decode(t, w, &st)
+	if w.Code != 200 || !st.Enabled || st.Domain != "hooks.example.com" || !st.TLS || st.Store.Status != "ok" || st.RetentionHours != 168 {
+		t.Fatalf("status = %d %+v", w.Code, st)
+	}
+	if st.Protocols["dns"].Status != "failed" || st.Protocols["dns"].Error != "boom" || len(st.Protocols) != 4 {
+		t.Fatalf("protocols = %+v", st.Protocols)
+	}
+	if st.Usage.Events != 0 {
+		t.Fatalf("usage = %+v", st.Usage)
+	}
+}
+
+func TestAPILeaseCreate(t *testing.T) {
+	_, mux := newTestAPI(t)
+
+	w := call(t, mux, http.MethodPost, "/api/hooks/leases", `{}`)
+	var random LeaseView
+	decode(t, w, &random)
+	if w.Code != 201 || len(random.Label) != 8 || random.Revision != 1 {
+		t.Fatalf("random = %d %+v", w.Code, random)
+	}
+	if random.Addresses.URL != "https://"+random.Label+".hooks.example.com" || random.Addresses.Mail != "inbox@"+random.Label+".hooks.example.com" {
+		t.Fatalf("addresses = %+v", random.Addresses)
+	}
+
+	w = call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "Demo"}`)
+	var demo LeaseView
+	decode(t, w, &demo)
+	if w.Code != 201 || demo.Label != "demo" {
+		t.Fatalf("demo = %d %+v", w.Code, demo)
+	}
+
+	if w := call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "demo"}`); w.Code != http.StatusConflict {
+		t.Fatalf("duplicate = %d, want 409", w.Code)
+	}
+
+	w = call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "bad label"}`)
+	var ve struct {
+		Error  string       `json:"error"`
+		Fields []FieldError `json:"fields"`
+	}
+	decode(t, w, &ve)
+	if w.Code != http.StatusUnprocessableEntity || len(ve.Fields) != 1 || ve.Fields[0].Field != "label" {
+		t.Fatalf("invalid = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAPILeasePut(t *testing.T) {
+	_, mux := newTestAPI(t)
+	call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "demo"}`)
+
+	stale := call(t, mux, http.MethodPut, "/api/hooks/leases/demo", `{"revision": 7, "default": {"status": 200}}`)
+	if stale.Code != http.StatusConflict {
+		t.Fatalf("stale = %d, want 409", stale.Code)
+	}
+
+	bad := call(t, mux, http.MethodPut, "/api/hooks/leases/demo",
+		`{"revision": 1, "cors": true, "default": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "body": "{"}}`)
+	var ve struct {
+		Fields []FieldError `json:"fields"`
+	}
+	decode(t, bad, &ve)
+	if bad.Code != http.StatusUnprocessableEntity || len(ve.Fields) != 1 || ve.Fields[0].Field != "default.body" {
+		t.Fatalf("invalid put = %d %s", bad.Code, bad.Body.String())
+	}
+
+	ok := call(t, mux, http.MethodPut, "/api/hooks/leases/demo",
+		`{"revision": 1, "cors": true, "default": {"status": 200, "body": "hi"}, "routes": [{"path": "/a", "response": {"status": 201}}], "txt": ["k=v"]}`)
+	var saved LeaseView
+	decode(t, ok, &saved)
+	if ok.Code != 200 || saved.Revision != 2 || !saved.CORS || saved.Default.Body != "hi" || len(saved.Routes) != 1 || saved.Routes[0].Response.Status != 201 || len(saved.TXT) != 1 {
+		t.Fatalf("saved = %d %+v", ok.Code, saved)
+	}
+
+	got := call(t, mux, http.MethodGet, "/api/hooks/leases/demo", "")
+	var view LeaseView
+	decode(t, got, &view)
+	if got.Code != 200 || view.Revision != 2 {
+		t.Fatalf("get = %d %+v", got.Code, view)
+	}
+	if w := call(t, mux, http.MethodPut, "/api/hooks/leases/ghost", `{"revision": 1}`); w.Code != 404 {
+		t.Fatalf("put on a missing lease = %d, want 404", w.Code)
+	}
+}
+
+func TestAPILeaseDelete(t *testing.T) {
+	svc, mux := newTestAPI(t)
+	call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "demo"}`)
+	svc.Record(context.Background(), httpEvent("demo"), nil)
+
+	if w := call(t, mux, http.MethodDelete, "/api/hooks/leases/demo", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d, want 204", w.Code)
+	}
+	if n, _, _ := svc.Store().Usage(); n != 0 {
+		t.Fatalf("events left after lease delete = %d", n)
+	}
+	if w := call(t, mux, http.MethodGet, "/api/hooks/leases/demo", ""); w.Code != 404 {
+		t.Fatalf("get after delete = %d, want 404", w.Code)
+	}
+	if w := call(t, mux, http.MethodDelete, "/api/hooks/leases/demo", ""); w.Code != 404 {
+		t.Fatalf("second delete = %d, want 404", w.Code)
+	}
+}
+
+func TestAPIZone(t *testing.T) {
+	_, mux := newTestAPI(t)
+
+	ok := call(t, mux, http.MethodPut, "/api/hooks/zone", `{"revision": 0, "txt": [{"name": "_acme-challenge", "values": ["abc"]}]}`)
+	var z Zone
+	decode(t, ok, &z)
+	if ok.Code != 200 || z.Revision != 1 || len(z.TXT) != 1 {
+		t.Fatalf("put zone = %d %+v", ok.Code, z)
+	}
+	if w := call(t, mux, http.MethodPut, "/api/hooks/zone", `{"revision": 0}`); w.Code != http.StatusConflict {
+		t.Fatalf("stale zone = %d, want 409", w.Code)
+	}
+	if w := call(t, mux, http.MethodPut, "/api/hooks/zone", `{"revision": 1, "txt": [{"name": "acme"}]}`); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid zone = %d, want 422", w.Code)
+	}
+	w := call(t, mux, http.MethodGet, "/api/hooks/zone", "")
+	decode(t, w, &z)
+	if w.Code != 200 || z.Revision != 1 {
+		t.Fatalf("get zone = %d %+v", w.Code, z)
+	}
+}
+
+func TestAPIEvents(t *testing.T) {
+	svc, mux := newTestAPI(t)
+	call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "demo"}`)
+	svc.Record(context.Background(), httpEvent("demo"), []byte("plain text"))
+	svc.Record(context.Background(), httpEvent("other"), []byte{0, 1, 2})
+	svc.Record(context.Background(), httpEvent("demo"), []byte(strings.Repeat("x", 64<<10+1)))
+
+	w := call(t, mux, http.MethodGet, "/api/hooks/events?limit=2", "")
+	var page struct {
+		Events  []EventSummary `json:"events"`
+		HasMore bool           `json:"has_more"`
+	}
+	decode(t, w, &page)
+	if w.Code != 200 || len(page.Events) != 2 || !page.HasMore || page.Events[0].ID != 3 || page.Events[1].ID != 2 {
+		t.Fatalf("page = %d %+v", w.Code, page)
+	}
+	if s := page.Events[0].Summary.(map[string]any); s["method"] != "GET" {
+		t.Fatalf("summary = %+v", s)
+	}
+
+	w = call(t, mux, http.MethodGet, "/api/hooks/events?after=1&limit=500", "")
+	decode(t, w, &page)
+	if len(page.Events) != 2 || page.Events[0].ID != 2 || page.Events[1].ID != 3 || page.HasMore {
+		t.Fatalf("after page = %+v", page)
+	}
+
+	w = call(t, mux, http.MethodGet, "/api/hooks/events?lease=demo", "")
+	decode(t, w, &page)
+	if len(page.Events) != 2 || page.Events[0].ID != 3 {
+		t.Fatalf("lease page = %+v", page.Events)
+	}
+
+	for _, q := range []string{"limit=0", "limit=501", "limit=abc", "after=-1", "proto=ftp"} {
+		if w := call(t, mux, http.MethodGet, "/api/hooks/events?"+q, ""); w.Code != 400 {
+			t.Errorf("%s: %d, want 400", q, w.Code)
+		}
+	}
+
+	var d EventDetail
+	w = call(t, mux, http.MethodGet, "/api/hooks/events/1", "")
+	decode(t, w, &d)
+	if w.Code != 200 || d.Body == nil || d.Body.Encoding != "utf8" || d.Body.Data != "plain text" || d.HTTP.Method != "GET" {
+		t.Fatalf("detail 1 = %d %+v", w.Code, d)
+	}
+	w = call(t, mux, http.MethodGet, "/api/hooks/events/2", "")
+	decode(t, w, &d)
+	if d.Body.Encoding != "base64" || d.Body.Data != "AAEC" {
+		t.Fatalf("detail 2 = %+v", d.Body)
+	}
+	w = call(t, mux, http.MethodGet, "/api/hooks/events/3", "")
+	decode(t, w, &d)
+	if !d.Body.Omitted || d.Body.Data != "" {
+		t.Fatalf("detail 3 = %+v", d.Body)
+	}
+	if w := call(t, mux, http.MethodGet, "/api/hooks/events/99", ""); w.Code != 404 {
+		t.Fatalf("missing event = %d, want 404", w.Code)
+	}
+
+	raw := call(t, mux, http.MethodGet, "/api/hooks/events/1/raw", "")
+	if raw.Code != 200 || raw.Body.String() != "plain text" || raw.Header().Get("Content-Type") != "application/octet-stream" ||
+		raw.Header().Get("Content-Disposition") != `attachment; filename="event-1.body"` || raw.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("raw = %d %v %q", raw.Code, raw.Header(), raw.Body.String())
+	}
+
+	if w := call(t, mux, http.MethodDelete, "/api/hooks/events/2", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete event = %d, want 204", w.Code)
+	}
+	if w := call(t, mux, http.MethodDelete, "/api/hooks/events/2", ""); w.Code != 404 {
+		t.Fatalf("second delete event = %d, want 404", w.Code)
+	}
+	if w := call(t, mux, http.MethodDelete, "/api/hooks/events", ""); w.Code != 400 {
+		t.Fatalf("clear without lease = %d, want 400", w.Code)
+	}
+	w = call(t, mux, http.MethodDelete, "/api/hooks/events?lease=demo", "")
+	var cleared struct {
+		Deleted int `json:"deleted"`
+	}
+	decode(t, w, &cleared)
+	if w.Code != 200 || cleared.Deleted != 2 {
+		t.Fatalf("clear = %d %+v", w.Code, cleared)
+	}
+}
+
+func TestAPIStoreFailure(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	os.WriteFile(blocker, []byte("x"), 0o600)
+	svc := NewService(testHooksConfig(filepath.Join(blocker, "hooks.db")), zap.NewNop())
+	defer svc.Shutdown(context.Background())
+	mux := http.NewServeMux()
+	svc.Register(mux)
+
+	w := call(t, mux, http.MethodGet, "/api/hooks/status", "")
+	var st Status
+	decode(t, w, &st)
+	if w.Code != 200 || st.Store.Status != "failed" || st.Store.Error == "" {
+		t.Fatalf("status = %d %+v", w.Code, st.Store)
+	}
+	for _, path := range []string{"/api/hooks/leases", "/api/hooks/zone", "/api/hooks/events"} {
+		if w := call(t, mux, http.MethodGet, path, ""); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s = %d, want 503", path, w.Code)
+		}
+	}
+}
