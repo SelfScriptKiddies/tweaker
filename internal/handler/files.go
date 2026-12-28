@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +14,31 @@ import (
 	"strings"
 	"time"
 )
+
+type noListingFS struct {
+	root http.FileSystem
+}
+
+func (n noListingFS) Open(name string) (http.File, error) {
+	f, err := n.root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if info.IsDir() {
+		f.Close()
+		return nil, fs.ErrNotExist
+	}
+	return f, nil
+}
+
+func PublicDownloadNoListing(dir string) http.Handler {
+	return http.FileServer(noListingFS{root: http.Dir(dir)})
+}
 
 type FileHandler struct {
 	BaseDir string

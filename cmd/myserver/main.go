@@ -108,7 +108,7 @@ func main() {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS)))
 
 	// Public file download (for wget/curl from targets)
-	mux.Handle("/dl/", http.StripPrefix("/dl/", http.FileServer(http.Dir(cfg.Files.Directory))))
+	mux.Handle("/dl/", http.StripPrefix("/dl/", handler.PublicDownloadNoListing(cfg.Files.Directory)))
 
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	log.Info("Server started",
