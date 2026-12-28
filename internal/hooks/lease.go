@@ -8,7 +8,6 @@ import (
 	"mime"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 type Header struct {
@@ -84,9 +83,6 @@ func ValidateLabel(label string, reserved ...string) error {
 			return invalid("label may contain only letters, digits and hyphens")
 		}
 	}
-	if strings.HasPrefix(label, "_") {
-		return invalid("label must not start with an underscore")
-	}
 	if label == "mx" || label == "www" {
 		return invalid("label is reserved")
 	}
@@ -150,10 +146,14 @@ func validateResponse(prefix string, r Response) ValidationErrors {
 	if r.DelayMS < 0 || r.DelayMS > 10000 {
 		add(prefix+".delay_ms", "delay must be between 0 and 10000 ms")
 	}
+	if len(r.Headers) > 32 {
+		add(prefix+".headers", "too many headers")
+	}
 	seen := make(map[string]bool, len(r.Headers))
 	contentType := ""
 	for i, h := range r.Headers {
 		nameField := fmt.Sprintf("%s.headers[%d].name", prefix, i)
+		valueField := fmt.Sprintf("%s.headers[%d].value", prefix, i)
 		lower := strings.ToLower(h.Name)
 		if !isToken(h.Name) {
 			add(nameField, "header name must be a valid token")
@@ -166,8 +166,13 @@ func validateResponse(prefix string, r Response) ValidationErrors {
 		if lower == "content-type" && contentType == "" {
 			contentType = h.Value
 		}
-		if strings.ContainsAny(h.Value, "\r\n") {
-			add(fmt.Sprintf("%s.headers[%d].value", prefix, i), "header value must not contain CR or LF")
+		if hasControlChars(h.Value) {
+			add(valueField, "must not contain control characters")
+		}
+		if lower == "content-type" {
+			if _, _, err := mime.ParseMediaType(h.Value); err != nil {
+				add(valueField, "content type cannot be parsed")
+			}
 		}
 	}
 	bodyField := prefix + ".body"
@@ -203,8 +208,27 @@ func validRoutePath(p string) bool {
 	return true
 }
 
+func hasControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 0x20 && c != '\t') || c == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func validTXTValue(v string) bool {
-	return utf8.RuneCountInString(v) <= 200 && !strings.ContainsAny(v, "\"\\")
+	if len(v) > 200 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c < 0x20 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func (l Lease) Validate() error {
@@ -243,7 +267,7 @@ func (l Lease) Validate() error {
 		if !validTXTValue(v) {
 			errs = append(errs, FieldError{
 				Field:   fmt.Sprintf("txt[%d]", i),
-				Message: "TXT string must be at most 200 characters without quotes or backslashes",
+				Message: "must be at most 200 bytes of ASCII text without control characters",
 			})
 		}
 	}
@@ -280,12 +304,13 @@ func (z Zone) Validate() error {
 	seenNames := make(map[string]bool, len(z.TXT))
 	for i, entry := range z.TXT {
 		nameField := fmt.Sprintf("txt[%d].name", i)
+		lowerName := strings.ToLower(entry.Name)
 		if !validZoneName(entry.Name) {
 			errs = append(errs, FieldError{Field: nameField, Message: "invalid TXT entry name"})
-		} else if seenNames[entry.Name] {
+		} else if seenNames[lowerName] {
 			errs = append(errs, FieldError{Field: nameField, Message: "duplicate TXT entry name"})
 		}
-		seenNames[entry.Name] = true
+		seenNames[lowerName] = true
 
 		if len(entry.Values) > 5 {
 			for j := 5; j < len(entry.Values); j++ {
@@ -299,7 +324,7 @@ func (z Zone) Validate() error {
 			if !validTXTValue(v) {
 				errs = append(errs, FieldError{
 					Field:   fmt.Sprintf("txt[%d].values[%d]", i, j),
-					Message: "value must be at most 200 characters without quotes or backslashes",
+					Message: "must be at most 200 bytes of ASCII text without control characters",
 				})
 			}
 		}

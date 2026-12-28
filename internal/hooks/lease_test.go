@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -136,6 +137,96 @@ func TestZoneValidate(t *testing.T) {
 		{"duplicate name", []ZoneTXT{{Name: "_a"}, {Name: "_a"}}, "txt[1].name"},
 	}
 	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := (&Zone{TXT: tc.txt}).Validate()
+			if err == nil {
+				t.Fatal("Validate() = nil, want an error")
+			}
+			for _, f := range errorFields(err) {
+				if f == tc.field {
+					return
+				}
+			}
+			t.Fatalf("fields = %v, want %q among them", errorFields(err), tc.field)
+		})
+	}
+}
+
+func TestLeaseValidateBoundaries(t *testing.T) {
+	fullHeaders := make([]Header, 32)
+	for i := range fullHeaders {
+		fullHeaders[i] = Header{Name: fmt.Sprintf("X-H%d", i), Value: "v"}
+	}
+	routes := make([]Route, 100)
+	for i := range routes {
+		routes[i] = Route{Path: "/" + strings.Repeat("a", i+1), Response: Response{Status: 200}}
+	}
+	manyHeaders := append([]Header{}, fullHeaders...)
+	manyHeaders = append(manyHeaders, Header{Name: "X-Extra", Value: "v"})
+	moreRoutes := append(append([]Route{}, routes...), Route{Path: "/" + strings.Repeat("a", 101)})
+	jsonType := Header{Name: "Content-Type", Value: "application/json; charset=utf-8"}
+
+	ok := []Lease{
+		{Default: Response{Status: 200, Body: strings.Repeat("a", 256<<10)}},
+		{Default: Response{Status: 200, Headers: []Header{jsonType}}},
+		{Default: Response{Status: 200, Headers: fullHeaders}},
+		{Default: Response{Status: 200, Headers: []Header{{Name: "X-A", Value: "a\tb"}}}},
+		{Routes: routes, Default: Response{Status: 200}},
+	}
+	for i, l := range ok {
+		if err := l.Validate(); err != nil {
+			t.Errorf("valid lease %d: %v", i, err)
+		}
+	}
+
+	cases := []struct {
+		name  string
+		mut   func(*Lease)
+		field string
+	}{
+		{"body over the limit", func(l *Lease) { l.Default.Body = strings.Repeat("a", 256<<10+1) }, "default.body"},
+		{"33 headers", func(l *Lease) { l.Default.Headers = manyHeaders }, "default.headers"},
+		{"NUL in a header value", func(l *Lease) { l.Default.Headers = []Header{{Name: "X-A", Value: "a\x00b"}} }, "default.headers[0].value"},
+		{"DEL in a header value", func(l *Lease) { l.Default.Headers = []Header{{Name: "X-A", Value: "a\x7fb"}} }, "default.headers[0].value"},
+		{"unparsable content type", func(l *Lease) {
+			l.Default.Headers = []Header{{Name: "Content-Type", Value: "application/json; charset=a; charset=b"}}
+			l.Default.Body = "{"
+		}, "default.headers[0].value"},
+		{"txt of 201 bytes", func(l *Lease) { l.TXT = []string{strings.Repeat("a", 201)} }, "txt[0]"},
+		{"txt with a non-ascii byte", func(l *Lease) { l.TXT = []string{"caf\xc3\xa9"} }, "txt[0]"},
+		{"101 routes", func(l *Lease) { l.Routes = moreRoutes }, "routes[100].path"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Lease{Default: Response{Status: 200}}
+			tc.mut(&l)
+			err := l.Validate()
+			if err == nil {
+				t.Fatal("Validate() = nil, want an error")
+			}
+			for _, f := range errorFields(err) {
+				if f == tc.field {
+					return
+				}
+			}
+			t.Fatalf("fields = %v, want %q among them", errorFields(err), tc.field)
+		})
+	}
+
+	zoneOK := Zone{TXT: []ZoneTXT{{Name: "_a", Values: []string{strings.Repeat("a", 200), strings.Repeat("b", 200), "c", "d", "e"}}}}
+	if err := zoneOK.Validate(); err != nil {
+		t.Errorf("valid zone: %v", err)
+	}
+	zoneCases := []struct {
+		name  string
+		txt   []ZoneTXT
+		field string
+	}{
+		{"case-insensitive duplicate", []ZoneTXT{{Name: "_Acme"}, {Name: "_acme"}}, "txt[1].name"},
+		{"value of 201 bytes", []ZoneTXT{{Name: "_a", Values: []string{strings.Repeat("a", 201)}}}, "txt[0].values[0]"},
+		{"value with a non-ascii byte", []ZoneTXT{{Name: "_a", Values: []string{"caf\xc3\xa9"}}}, "txt[0].values[0]"},
+	}
+	for _, tc := range zoneCases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := (&Zone{TXT: tc.txt}).Validate()
 			if err == nil {
