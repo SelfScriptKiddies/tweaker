@@ -164,6 +164,10 @@ func TestCaptureCORS(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got, v)
 		}
 	}
+	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	if len(events) != 1 || events[0].HTTP.Status != 204 {
+		t.Fatalf("preflight events = %+v, want one event with status 204", events)
+	}
 
 	w = httptest.NewRecorder()
 	c.ServeHTTP(w, captureRequest(http.MethodGet, "/", nil, l))
@@ -171,12 +175,25 @@ func TestCaptureCORS(t *testing.T) {
 		t.Fatalf("actual = %d %v", w.Code, w.Header())
 	}
 
-	l.Default.Headers = []Header{{Name: "Access-Control-Allow-Origin", Value: "https://one.example.com"}}
+	l.Default.Headers = []Header{
+		{Name: "Access-Control-Allow-Origin", Value: "https://one.example.com"},
+		{Name: "Vary", Value: "Accept-Encoding"},
+	}
 	l = captureLease(t, svc, l)
 	w = httptest.NewRecorder()
 	c.ServeHTTP(w, captureRequest(http.MethodGet, "/", nil, l))
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://one.example.com" {
 		t.Fatalf("configured origin overridden: %q", got)
+	}
+	if got := w.Header().Values("Vary"); len(got) != 2 || got[0] != "Accept-Encoding" || got[1] != "Origin" {
+		t.Fatalf("Vary = %v, want the configured value kept and Origin added", got)
+	}
+
+	small := NewCapture(svc, 4, 512)
+	w = httptest.NewRecorder()
+	small.ServeHTTP(w, captureRequest(http.MethodPost, "/", strings.NewReader("abcdef"), l))
+	if w.Code != http.StatusRequestEntityTooLarge || w.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("413 under cors = %d %v", w.Code, w.Header())
 	}
 
 	l.CORS = false

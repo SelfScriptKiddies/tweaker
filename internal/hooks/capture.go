@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"sort"
 	"time"
 
@@ -21,10 +20,17 @@ type Capture struct {
 }
 
 func NewCapture(svc *Service, maxBody int64, concurrency int) *Capture {
+	if maxBody < 0 {
+		maxBody = 0
+	}
+	var slots chan struct{}
+	if concurrency > 0 {
+		slots = make(chan struct{}, concurrency)
+	}
 	return &Capture{
 		svc:     svc,
 		maxBody: maxBody,
-		slots:   make(chan struct{}, concurrency),
+		slots:   slots,
 		log:     svc.log,
 	}
 }
@@ -35,18 +41,24 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	select {
-	case c.slots <- struct{}{}:
-		defer func() { <-c.slots }()
-	default:
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
-		return
+	if c.slots != nil {
+		select {
+		case c.slots <- struct{}{}:
+			defer func() { <-c.slots }()
+		default:
+			writeError(w, http.StatusServiceUnavailable, "service unavailable", l.CORS)
+			return
+		}
 	}
 
 	rc := http.NewResponseController(w)
 	now := time.Now()
-	_ = rc.SetReadDeadline(now.Add(60 * time.Second))
-	_ = rc.SetWriteDeadline(now.Add(65 * time.Second))
+	if err := rc.SetReadDeadline(now.Add(60 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		c.log.Warn("hooks capture set read deadline failed", zap.Error(err))
+	}
+	if err := rc.SetWriteDeadline(now.Add(65 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		c.log.Warn("hooks capture set write deadline failed", zap.Error(err))
+	}
 
 	var body []byte
 	if r.Body != nil {
@@ -54,7 +66,7 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			var maxErr *http.MaxBytesError
 			if !errors.As(err, &maxErr) {
-				http.Error(w, "bad request", http.StatusBadRequest)
+				writeError(w, http.StatusBadRequest, "bad request", l.CORS)
 				return
 			}
 		}
@@ -67,6 +79,9 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	resp, route := selectResponse(l, r.URL.EscapedPath())
 	status := resp.Status
+	if isPreflight(r, l.CORS) {
+		status = http.StatusNoContent
+	}
 	if truncated {
 		status = http.StatusRequestEntityTooLarge
 	}
@@ -85,8 +100,8 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Truncated: truncated,
 			},
 			Path:        r.URL.Path,
-			Query:       queryPairs(r.URL.Query()),
-			Headers:     headerPairs(r.Header),
+			Query:       sortedPairs(r.URL.Query()),
+			Headers:     sortedPairs(r.Header),
 			HTTPVersion: r.Proto,
 			TLS:         tlsVersionName(r.TLS),
 			ContentType: r.Header.Get("Content-Type"),
@@ -96,13 +111,11 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if _, err := c.svc.Record(ctx, e, body); err != nil {
 		c.log.Error("hooks capture record failed", zap.Error(err))
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		writeError(w, http.StatusServiceUnavailable, "service unavailable", l.CORS)
 		return
 	}
 	if truncated {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		_, _ = io.WriteString(w, "request body too large")
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large", l.CORS)
 		return
 	}
 	writeResponse(r.Context(), w, r, resp, l.CORS)
@@ -117,30 +130,19 @@ func selectResponse(l Lease, escapedPath string) (Response, string) {
 	return l.Default, "default"
 }
 
-func queryPairs(q url.Values) []Pair {
-	names := make([]string, 0, len(q))
-	for name := range q {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	var pairs []Pair
-	for _, name := range names {
-		for _, value := range q[name] {
-			pairs = append(pairs, Pair{Name: name, Value: value})
-		}
-	}
-	return pairs
+func isPreflight(r *http.Request, cors bool) bool {
+	return cors && r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
 }
 
-func headerPairs(h http.Header) []Pair {
-	names := make([]string, 0, len(h))
-	for name := range h {
+func sortedPairs(m map[string][]string) []Pair {
+	names := make([]string, 0, len(m))
+	for name := range m {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	var pairs []Pair
 	for _, name := range names {
-		for _, value := range h[name] {
+		for _, value := range m[name] {
 			pairs = append(pairs, Pair{Name: name, Value: value})
 		}
 	}
@@ -154,8 +156,19 @@ func tlsVersionName(state *tls.ConnectionState) string {
 	return tls.VersionName(state.Version)
 }
 
+func writeError(w http.ResponseWriter, status int, message string, cors bool) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	if cors {
+		h.Set("Access-Control-Allow-Origin", "*")
+		h.Add("Vary", "Origin")
+	}
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, message)
+}
+
 func writeResponse(ctx context.Context, w http.ResponseWriter, r *http.Request, resp Response, cors bool) {
-	if cors && r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+	if isPreflight(r, cors) {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Access-Control-Allow-Methods", r.Header.Get("Access-Control-Request-Method"))
@@ -165,7 +178,7 @@ func writeResponse(ctx context.Context, w http.ResponseWriter, r *http.Request, 
 		}
 		h.Set("Access-Control-Allow-Headers", allowHeaders)
 		h.Set("Access-Control-Max-Age", "600")
-		h.Set("Vary", "Origin")
+		h.Add("Vary", "Origin")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -185,9 +198,11 @@ func writeResponse(ctx context.Context, w http.ResponseWriter, r *http.Request, 
 	if h.Get("Content-Type") == "" {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 	}
-	if cors && h.Get("Access-Control-Allow-Origin") == "" {
-		h.Set("Access-Control-Allow-Origin", "*")
-		h.Set("Vary", "Origin")
+	if cors {
+		if h.Get("Access-Control-Allow-Origin") == "" {
+			h.Set("Access-Control-Allow-Origin", "*")
+		}
+		h.Add("Vary", "Origin")
 	}
 	w.WriteHeader(resp.Status)
 	if r.Method == http.MethodHead || bodyless(resp.Status) {
