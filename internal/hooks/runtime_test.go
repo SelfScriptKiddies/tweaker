@@ -92,6 +92,7 @@ func TestRuntimeTLS(t *testing.T) {
 	certPath, keyPath := testutil.WriteSelfSignedCert(t, t.TempDir(), "*.hooks.example.com")
 	cfg.TLSCert, cfg.TLSKey = certPath, keyPath
 	cfg.HTTPAddr, cfg.HTTPSAddr = freePort(t), freePort(t)
+	_, httpsPort, _ := net.SplitHostPort(cfg.HTTPSAddr)
 	svc := NewService(cfg, zap.NewNop())
 	rt, err := NewRuntime(cfg, zap.NewNop(), svc,
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("mgmt")) }))
@@ -108,8 +109,9 @@ func TestRuntimeTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain.Body.Close()
-	if plain.StatusCode != http.StatusMovedPermanently || plain.Header.Get("Location") != "https://tweaker.hooks.example.com/x?q=1" {
-		t.Fatalf("plain management = %d %q", plain.StatusCode, plain.Header.Get("Location"))
+	wantLocation := "https://tweaker.hooks.example.com:" + httpsPort + "/x?q=1"
+	if plain.StatusCode != http.StatusMovedPermanently || plain.Header.Get("Location") != wantLocation {
+		t.Fatalf("plain management = %d %q, want %s", plain.StatusCode, plain.Header.Get("Location"), wantLocation)
 	}
 	if st := svc.Proto("https"); st.Status != "up" || st.Addr != rt.secure.Addr().String() {
 		t.Fatalf("https protocol = %+v", st)

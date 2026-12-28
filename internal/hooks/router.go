@@ -22,9 +22,11 @@ func LeaseFromContext(ctx context.Context) (Lease, bool) {
 type HostRouter struct {
 	Domain         string
 	ManagementHost string
+	HTTPSPort      string
 	Management     http.Handler
 	Capture        http.Handler
 	Lookup         func(label string) (Lease, bool)
+	Unavailable    func() bool
 	tlsUp          atomic.Bool
 }
 
@@ -40,7 +42,11 @@ func (h *HostRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if mgmt, ok := normalizeHost(h.ManagementHost); ok && host == mgmt {
 		if r.TLS == nil && h.tlsUp.Load() {
-			w.Header().Set("Location", "https://"+r.Host+r.URL.RequestURI())
+			target := "https://" + mgmt
+			if h.HTTPSPort != "" && h.HTTPSPort != "443" {
+				target += ":" + h.HTTPSPort
+			}
+			w.Header().Set("Location", target+r.URL.RequestURI())
 			w.WriteHeader(http.StatusMovedPermanently)
 			return
 		}
@@ -53,9 +59,19 @@ func (h *HostRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	suffix := "." + domain
-	if strings.HasSuffix(host, suffix) && h.Lookup != nil {
-		label := strings.TrimSuffix(host, suffix)
-		if label != "" && !strings.Contains(label, ".") {
+	label := ""
+	if strings.HasSuffix(host, suffix) {
+		label = strings.TrimSuffix(host, suffix)
+		if strings.Contains(label, ".") {
+			label = ""
+		}
+	}
+	if label != "" {
+		if h.Unavailable != nil && h.Unavailable() {
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if h.Lookup != nil {
 			if lease, ok := h.Lookup(label); ok {
 				h.Capture.ServeHTTP(w, r.WithContext(contextWithLease(r.Context(), lease)))
 				return
@@ -66,13 +82,27 @@ func (h *HostRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func notFound(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusNotFound)
-	w.Write([]byte("not found\n"))
+	http.Error(w, "not found", http.StatusNotFound)
 }
 
 func normalizeHost(raw string) (string, bool) {
 	if raw == "" {
+		return "", false
+	}
+	if strings.HasPrefix(raw, "[") {
+		host, _, err := net.SplitHostPort(raw)
+		if err != nil {
+			if !strings.HasSuffix(raw, "]") {
+				return "", false
+			}
+			host = raw[1 : len(raw)-1]
+		}
+		if net.ParseIP(host) == nil || !strings.Contains(host, ":") {
+			return "", false
+		}
+		return strings.ToLower(host), true
+	}
+	if strings.ContainsAny(raw, "[]") {
 		return "", false
 	}
 	host := raw

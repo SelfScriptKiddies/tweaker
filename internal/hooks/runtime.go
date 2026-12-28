@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -46,6 +47,7 @@ func NewRuntime(cfg config.HooksConfig, log *zap.Logger, svc *Service, managemen
 		Management:     management,
 		Capture:        rt.Capture,
 		Lookup:         svc.LookupLease,
+		Unavailable:    func() bool { return svc.Store() == nil },
 	}
 
 	plain, err := webserver.New(cfg.HTTPAddr, rt.Router)
@@ -68,6 +70,9 @@ func NewRuntime(cfg config.HooksConfig, log *zap.Logger, svc *Service, managemen
 		}
 		rt.secure = secure
 		rt.secureStop = make(chan struct{})
+		if _, port, err := net.SplitHostPort(cfg.HTTPSAddr); err == nil {
+			rt.Router.HTTPSPort = port
+		}
 		rt.Router.SetTLSUp(true)
 	}
 	return rt, nil
