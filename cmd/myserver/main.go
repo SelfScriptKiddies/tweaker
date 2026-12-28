@@ -115,7 +115,7 @@ func main() {
 		zap.String("addr", addr),
 		zap.Int("shell_port", cfg.Shells.ListenPort))
 
-	if err := http.ListenAndServe(addr, middleware.AuthMiddleware(authConfig)(mux)); err != nil {
+	if err := http.ListenAndServe(addr, middleware.SecurityHeaders(middleware.AuthMiddleware(authConfig)(mux))); err != nil {
 		log.Fatal("Server error", zap.Error(err))
 	}
 }
