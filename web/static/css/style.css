@@ -983,6 +983,10 @@ body.hooks-all .inbox-table .lease-col {
   font-size: 12px;
   padding: 8px 0;
 }
+.hooks-empty.error,
+.shell-info.error {
+  color: red;
+}
 .hooks-notice {
   color: #888;
   font-size: 11px;

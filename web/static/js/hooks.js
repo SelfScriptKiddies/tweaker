@@ -21,6 +21,7 @@ const hooksState = {
 const HOOKS_DISABLED_MSG = "Webhooks are disabled. Set hooks.domain in the config to turn them on.";
 const HOOKS_LOADING_MSG = "Loading...";
 const HOOKS_STATUS_FAILED_MSG = "Could not load the hooks status. Open the tab again to retry.";
+const HOOKS_RELOAD_MSG = "This changed elsewhere. Reopen the tab to load the latest version.";
 const INBOX_ROW_CAP = 1000;
 
 let hooksPending = false;
@@ -44,6 +45,7 @@ let responseSaveButton = null;
 let responseSaving = false;
 let dnsSeq = 0;
 let dnsEntries = [];
+let dnsLoadedTxt = [];
 let dnsMessageEl = null;
 let dnsSaveButton = null;
 let dnsSaving = false;
@@ -102,6 +104,7 @@ function renderLeaseBar() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "lease-chip" + (hooksState.selected === label ? " active" : "");
+    btn.setAttribute("aria-pressed", hooksState.selected === label ? "true" : "false");
     btn.textContent = text;
     btn.onclick = () => selectLease(label);
     bar.appendChild(btn);
@@ -128,7 +131,7 @@ function renderLeaseBar() {
 
   if (hooksLeasesFailed) {
     const err = document.createElement("span");
-    err.className = "hooks-empty";
+    err.className = "hooks-empty error";
     err.textContent = "Could not load leases.";
     bar.appendChild(err);
   }
@@ -158,6 +161,9 @@ function renderStatusLine() {
     const err = document.createElement("div");
     err.textContent = "Event store failed: " + (st.store.error || "");
     el.appendChild(err);
+    const consequence = document.createElement("div");
+    consequence.textContent = "Lease hosts answer 503 while the store is failed.";
+    el.appendChild(consequence);
   }
 
   const pills = document.createElement("div");
@@ -174,12 +180,21 @@ function renderStatusLine() {
   }
   el.appendChild(pills);
 
+  for (const name of ["https", "http", "dns", "smtp"]) {
+    const proto = st.protocols ? st.protocols[name] : null;
+    if (!proto || proto.status !== "failed") continue;
+    const line = document.createElement("div");
+    line.textContent = name.toUpperCase() + " failed: " + (proto.error || "");
+    el.appendChild(line);
+  }
+
   const usage = document.createElement("div");
   const u = st.usage || {};
   const events = u.events || 0;
   const bytes = u.bytes || 0;
-  const days = Math.round((st.retention_hours || 0) / 24);
-  usage.textContent = events + " events, " + formatSize(bytes) + ", kept " + days + " days";
+  const hours = Number(st.retention_hours) || 0;
+  const kept = hours < 48 ? hours + " hours" : Math.round(hours / 24) + " days";
+  usage.textContent = events + " events, " + formatSize(bytes) + ", kept " + kept;
   el.appendChild(usage);
 }
 
@@ -199,7 +214,7 @@ async function renderLeaseHeader() {
     title.textContent = label;
     el.appendChild(title);
     const err = document.createElement("div");
-    err.className = "hooks-empty";
+    err.className = "hooks-empty error";
     err.textContent = "Could not load the lease.";
     el.appendChild(err);
     return;
@@ -257,7 +272,9 @@ function selectLease(label) {
 function selectHooksTab(name) {
   hooksState.tab = name;
   document.querySelectorAll(".hooks-tab").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === name);
+    const active = btn.dataset.tab === name;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
   });
   const panels = {
     inbox: "hooks-inbox",
@@ -299,6 +316,7 @@ async function initHooks() {
   const disabled = document.getElementById("hooks-disabled");
   const app = document.getElementById("hooks-app");
   disabled.textContent = HOOKS_LOADING_MSG;
+  disabled.classList.remove("error");
   disabled.classList.remove("hidden");
 
   await refreshStatus();
@@ -306,6 +324,7 @@ async function initHooks() {
 
   if (!hooksState.status) {
     disabled.textContent = HOOKS_STATUS_FAILED_MSG;
+    disabled.classList.add("error");
     disabled.classList.remove("hidden");
     app.classList.add("hidden");
     return;
@@ -314,11 +333,13 @@ async function initHooks() {
 
   if (!hooksState.status.enabled) {
     disabled.textContent = HOOKS_DISABLED_MSG;
+    disabled.classList.remove("error");
     disabled.classList.remove("hidden");
     app.classList.add("hidden");
     return;
   }
 
+  disabled.classList.remove("error");
   disabled.classList.add("hidden");
   app.classList.remove("hidden");
 
@@ -374,7 +395,8 @@ function peerSource(peer) {
 }
 
 function formatUTC(iso) {
-  const d = new Date(iso);
+  const text = iso == null ? "" : String(iso).replace(/(\.\d{3})\d+/, "$1");
+  const d = new Date(text);
   if (isNaN(d.getTime())) return "";
   return d.toISOString().slice(11, 19);
 }
@@ -1271,7 +1293,7 @@ async function renderResponseTab() {
   if (seq !== responseSeq || hooksState.selected !== label) return;
   if (!res.ok || !res.data) {
     const err = document.createElement("div");
-    err.className = "hooks-empty";
+    err.className = "hooks-empty error";
     err.textContent = "Could not load the lease.";
     panel.appendChild(err);
     return;
@@ -1410,7 +1432,9 @@ function renderRoutesArea() {
     pathEl.textContent = route.path;
     const statusEl = document.createElement("span");
     statusEl.className = "route-status";
-    statusEl.textContent = String(route.response.status);
+    statusEl.textContent = Number.isFinite(route.response.status)
+      ? String(route.response.status)
+      : "";
     const contentTypeEl = document.createElement("span");
     contentTypeEl.className = "route-ct";
     const rawContentType = contentTypeOf(route.response);
@@ -1462,6 +1486,7 @@ function renderRoutesArea() {
     renderRoutesArea();
   });
   area.appendChild(addButton);
+  if (responseRoutePathInput) responseRoutePathInput.focus();
 }
 
 function openRouteForErrors(fields) {
@@ -1525,7 +1550,7 @@ async function saveLeaseConfig() {
     const res = await api("PUT", "/api/hooks/leases/" + encodeURIComponent(label), body);
     if (hooksState.selected !== label) return;
     if (res.status === 409) {
-      setResponseMessage("This lease changed elsewhere. Reload the page.", true);
+      setResponseMessage(HOOKS_RELOAD_MSG, true);
       return;
     }
     if (res.status === 422 && res.data && Array.isArray(res.data.fields)) {
@@ -1541,6 +1566,7 @@ async function saveLeaseConfig() {
     if (res.data) {
       renderResponseView(res.data);
     }
+    setResponseMessage("Saved.", false);
   } finally {
     responseSaving = false;
     if (responseSaveButton) responseSaveButton.disabled = false;
@@ -1599,6 +1625,7 @@ function addDNSRow(list, value) {
 function renderDNSView(view) {
   const panel = document.getElementById("hooks-dns");
   if (!panel) return;
+  dnsLoadedTxt = Array.isArray(view.txt) ? view.txt.slice() : [];
   dnsEntries = [];
   dnsSaveButton = null;
   panel.textContent = "";
@@ -1674,7 +1701,7 @@ async function renderDNSTab() {
   if (seq !== dnsSeq || hooksState.selected !== label) return;
   if (!res.ok || !res.data) {
     const err = document.createElement("div");
-    err.className = "hooks-empty";
+    err.className = "hooks-empty error";
     err.textContent = "Could not load the lease.";
     panel.appendChild(err);
     return;
@@ -1712,6 +1739,11 @@ async function saveDNS() {
       return;
     }
     const view = loaded.data;
+    const loadedTxt = Array.isArray(view.txt) ? view.txt : [];
+    if (JSON.stringify(loadedTxt) !== JSON.stringify(dnsLoadedTxt)) {
+      setMessage(dnsMessageEl, HOOKS_RELOAD_MSG, true);
+      return;
+    }
     const body = {
       revision: view.revision,
       cors: !!view.cors,
@@ -1722,7 +1754,7 @@ async function saveDNS() {
     const res = await api("PUT", "/api/hooks/leases/" + encodeURIComponent(label), body);
     if (hooksState.selected !== label) return;
     if (res.status === 409) {
-      setMessage(dnsMessageEl, "This changed elsewhere. Reload the page.", true);
+      setMessage(dnsMessageEl, HOOKS_RELOAD_MSG, true);
       return;
     }
     if (res.status === 422 && res.data && Array.isArray(res.data.fields)) {
@@ -1739,6 +1771,7 @@ async function saveDNS() {
     } else {
       await renderDNSTab();
     }
+    setMessage(dnsMessageEl, "Saved.", false);
   } finally {
     dnsSaving = false;
     if (dnsSaveButton) dnsSaveButton.disabled = false;
@@ -1882,7 +1915,7 @@ async function renderZoneTab() {
   if (seq !== zoneSeq || hooksState.selected !== "all") return;
   if (!res.ok || !res.data) {
     const err = document.createElement("div");
-    err.className = "hooks-empty";
+    err.className = "hooks-empty error";
     err.textContent = "Could not load the zone.";
     panel.appendChild(err);
     return;
@@ -1920,7 +1953,7 @@ async function saveZone() {
     const res = await api("PUT", "/api/hooks/zone", { revision: revision, txt: txt });
     if (hooksState.selected !== "all") return;
     if (res.status === 409) {
-      setMessage(zoneMessageEl, "This changed elsewhere. Reload the page.", true);
+      setMessage(zoneMessageEl, HOOKS_RELOAD_MSG, true);
       return;
     }
     if (res.status === 422 && res.data && Array.isArray(res.data.fields)) {
@@ -1937,6 +1970,7 @@ async function saveZone() {
     } else {
       await renderZoneTab();
     }
+    setMessage(zoneMessageEl, "Saved.", false);
   } finally {
     zoneSaving = false;
     if (zoneSaveButton) zoneSaveButton.disabled = false;

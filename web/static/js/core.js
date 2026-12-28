@@ -49,10 +49,16 @@ function getHostname() {
 const allTabs = [tFiles, tShells, tHooks, tSettings];
 const allPanels = [fsDiv, shDiv, hooksPanel, settingsDiv];
 
+allTabs.forEach((t) => {
+  t.setAttribute("aria-pressed", t.classList.contains("active") ? "true" : "false");
+});
+
 function switchTab(tab, panel) {
-  allTabs.forEach((t) => t.classList.remove("active"));
+  allTabs.forEach((t) => {
+    t.classList.toggle("active", t === tab);
+    t.setAttribute("aria-pressed", t === tab ? "true" : "false");
+  });
   allPanels.forEach((p) => p.classList.add("hidden"));
-  tab.classList.add("active");
   panel.classList.remove("hidden");
   stopShellPolling();
   if (typeof stopInboxPolling === "function") stopInboxPolling();

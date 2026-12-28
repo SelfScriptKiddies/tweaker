@@ -3,10 +3,10 @@
 {{ define "content" }}
 <div id="app-content">
     <div class="tabs">
-      <button type="button" id="tab-files" class="tab active">File Share</button>
-      <button type="button" id="tab-shells" class="tab">Reverse Shells</button>
-      <button type="button" id="tab-hooks" class="tab">Webhooks</button>
-      <button type="button" id="tab-settings" class="tab tab-icon" title="Settings">&#9881;</button>
+      <button type="button" id="tab-files" class="tab active" aria-pressed="true">File Share</button>
+      <button type="button" id="tab-shells" class="tab" aria-pressed="false">Reverse Shells</button>
+      <button type="button" id="tab-hooks" class="tab" aria-pressed="false">Webhooks</button>
+      <button type="button" id="tab-settings" class="tab tab-icon" title="Settings" aria-label="Settings" aria-pressed="false">&#9881;</button>
     </div>
     <div id="file-share" class="content">
       <div class="toolbar">
@@ -98,10 +98,10 @@
         </div>
         <div id="lease-header" class="lease-header"></div>
         <div class="hooks-tabs">
-          <button class="hooks-tab active" data-tab="inbox">Inbox</button>
-          <button class="hooks-tab" data-tab="response">Response</button>
-          <button class="hooks-tab" data-tab="dns">DNS</button>
-          <button class="hooks-tab" data-tab="zone">Zone</button>
+          <button class="hooks-tab active" data-tab="inbox" aria-pressed="true">Inbox</button>
+          <button class="hooks-tab" data-tab="response" aria-pressed="false">Response</button>
+          <button class="hooks-tab" data-tab="dns" aria-pressed="false">DNS</button>
+          <button class="hooks-tab" data-tab="zone" aria-pressed="false">Zone</button>
           <span class="hooks-tab-spacer"></span>
           <select id="proto-filter" class="hooks-select" aria-label="Protocol filter">
             <option value="all">All protocols</option>
@@ -116,7 +116,7 @@
           <div class="inbox-layout">
             <div class="inbox-list-wrap">
               <table class="inbox-table">
-                <thead><tr><th>Time UTC</th><th>Proto</th><th>Source</th><th>Target</th><th>Result</th><th class="lease-col">Lease</th></tr></thead>
+                <thead><tr><th scope="col">Time UTC</th><th scope="col">Proto</th><th scope="col">Source</th><th scope="col">Target</th><th scope="col">Result</th><th scope="col" class="lease-col">Lease</th></tr></thead>
                 <tbody id="inbox-body"></tbody>
               </table>
               <div id="inbox-notice" class="hooks-notice hidden">Some older events were removed.</div>
