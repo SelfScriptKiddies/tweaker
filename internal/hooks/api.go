@@ -5,10 +5,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"unicode/utf8"
+
+	"go.uber.org/zap"
 )
 
 const maxInlineBody = 64 << 10
@@ -130,7 +135,7 @@ func (s *Service) handleListLeases(w http.ResponseWriter, r *http.Request) {
 	}
 	leases, err := store.ListLeases()
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "internal error")
+		s.apiError(w, r, err)
 		return
 	}
 	sort.Slice(leases, func(i, j int) bool { return leases[i].Label < leases[j].Label })
@@ -151,7 +156,7 @@ func (s *Service) handleCreateLease(w http.ResponseWriter, r *http.Request) {
 	}
 	l, err := s.CreateLease(req.Label)
 	if err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, s.leaseView(l))
@@ -164,7 +169,7 @@ func (s *Service) handleGetLease(w http.ResponseWriter, r *http.Request) {
 	}
 	l, err := store.GetLease(NormalizeLabel(r.PathValue("label")))
 	if err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.leaseView(l))
@@ -177,7 +182,7 @@ func (s *Service) handlePutLease(w http.ResponseWriter, r *http.Request) {
 	}
 	cur, err := store.GetLease(NormalizeLabel(r.PathValue("label")))
 	if err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	var req struct {
@@ -190,6 +195,10 @@ func (s *Service) handlePutLease(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if req.Revision != cur.Revision {
+		writeAPIError(w, http.StatusConflict, "stale revision")
+		return
+	}
 	l := cur
 	l.Revision = req.Revision
 	l.CORS = req.CORS
@@ -198,7 +207,7 @@ func (s *Service) handlePutLease(w http.ResponseWriter, r *http.Request) {
 	l.TXT = req.TXT
 	saved, err := s.SaveLease(l)
 	if err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.leaseView(saved))
@@ -210,7 +219,7 @@ func (s *Service) handleDeleteLease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := store.DeleteLease(NormalizeLabel(r.PathValue("label"))); err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -223,7 +232,7 @@ func (s *Service) handleGetZone(w http.ResponseWriter, r *http.Request) {
 	}
 	z, err := store.GetZone()
 	if err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, z)
@@ -239,7 +248,7 @@ func (s *Service) handlePutZone(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.SaveZone(z)
 	if err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, saved)
@@ -258,7 +267,7 @@ func (s *Service) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	q.Limit = limit + 1
 	events, err := store.ListEvents(q)
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "internal error")
+		s.apiError(w, r, err)
 		return
 	}
 	hasMore := len(events) > limit
@@ -276,7 +285,11 @@ func (s *Service) handleListEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseEventQuery(w http.ResponseWriter, r *http.Request) (EventQuery, bool) {
-	values := r.URL.Query()
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid query")
+		return EventQuery{}, false
+	}
 	q := EventQuery{Lease: NormalizeLabel(values.Get("lease")), Limit: 100}
 	if proto := values.Get("proto"); proto != "" {
 		switch proto {
@@ -325,7 +338,7 @@ func (s *Service) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	e, body, err := store.GetEvent(id)
 	if err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	detail := EventDetail{Event: e}
@@ -345,7 +358,7 @@ func (s *Service) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := store.DeleteEvent(id); err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -356,14 +369,19 @@ func (s *Service) handleClearEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	lease := NormalizeLabel(r.URL.Query().Get("lease"))
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	lease := NormalizeLabel(values.Get("lease"))
 	if lease == "" {
 		writeAPIError(w, http.StatusBadRequest, "lease is required")
 		return
 	}
 	deleted, err := store.ClearEvents(lease)
 	if err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -382,7 +400,7 @@ func (s *Service) handleEventRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	e, body, err := store.GetEvent(id)
 	if err != nil {
-		s.writeAPIError(w, err)
+		s.apiError(w, r, err)
 		return
 	}
 	if e.Proto == ProtoDNS {
@@ -456,7 +474,7 @@ func (s *Service) storeOr503(w http.ResponseWriter) (*Store, bool) {
 	return s.store, true
 }
 
-func (s *Service) writeAPIError(w http.ResponseWriter, err error) {
+func (s *Service) apiError(w http.ResponseWriter, r *http.Request, err error) {
 	var ve ValidationErrors
 	switch {
 	case errors.Is(err, ErrStoreUnavailable):
@@ -473,12 +491,33 @@ func (s *Service) writeAPIError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrNotFound):
 		writeAPIError(w, http.StatusNotFound, "not found")
 	default:
+		s.log.Warn("hooks api request failed",
+			zap.String("method", r.Method),
+			zap.String("path", r.URL.Path),
+			zap.Error(err))
 		writeAPIError(w, http.StatusInternalServerError, "internal error")
 	}
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+	if r.ContentLength != 0 {
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mediaType != "application/json" {
+			writeAPIError(w, http.StatusBadRequest, "content type must be application/json")
+			return false
+		}
+	}
+	body := r.Body
+	if body == nil {
+		body = http.NoBody
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		writeAPIError(w, http.StatusBadRequest, "invalid JSON body")
 		return false
 	}
