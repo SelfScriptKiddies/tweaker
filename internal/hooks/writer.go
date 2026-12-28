@@ -26,43 +26,52 @@ type writeResult struct {
 }
 
 type Writer struct {
-	add     AddFunc
-	queue   chan writeItem
-	dropped atomic.Int64
-	mu      sync.RWMutex
-	closed  bool
-	done    chan struct{}
+	add       AddFunc
+	queue     chan writeItem
+	dropped   atomic.Int64
+	mu        sync.RWMutex
+	closed    bool
+	stopping  chan struct{}
+	startOnce sync.Once
+	stopOnce  sync.Once
+	done      chan struct{}
 }
 
 func NewWriter(add AddFunc, queueSize int) *Writer {
 	return &Writer{
-		add:   add,
-		queue: make(chan writeItem, queueSize),
-		done:  make(chan struct{}),
+		add:      add,
+		queue:    make(chan writeItem, queueSize),
+		stopping: make(chan struct{}),
+		done:     make(chan struct{}),
 	}
 }
 
 func (w *Writer) Start() {
-	go func() {
-		defer close(w.done)
-		for item := range w.queue {
-			e, err := w.add(item.event, item.body)
-			if item.res != nil {
-				// Buffer of 1 keeps the writer unblocked when a caller gave up.
-				item.res <- writeResult{event: e, err: err}
+	w.startOnce.Do(func() {
+		go func() {
+			defer close(w.done)
+			for item := range w.queue {
+				e, err := w.add(item.event, item.body)
+				if item.res != nil {
+					// Buffer of 1 keeps the writer unblocked when a caller gave up.
+					item.res <- writeResult{event: e, err: err}
+				} else if err != nil {
+					w.dropped.Add(1)
+				}
 			}
-		}
-	}()
+		}()
+	})
 }
 
 func (w *Writer) Stop(ctx context.Context) error {
+	w.stopOnce.Do(func() {
+		close(w.stopping)
+	})
 	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
-		return nil
+	if !w.closed {
+		w.closed = true
+		close(w.queue)
 	}
-	w.closed = true
-	close(w.queue)
 	w.mu.Unlock()
 	select {
 	case <-w.done:
@@ -73,6 +82,9 @@ func (w *Writer) Stop(ctx context.Context) error {
 }
 
 func (w *Writer) Submit(ctx context.Context, e Event, body []byte) (Event, error) {
+	if err := ctx.Err(); err != nil {
+		return Event{}, err
+	}
 	item := writeItem{event: e, body: body, res: make(chan writeResult, 1)}
 	if err := w.enqueue(ctx, item); err != nil {
 		return Event{}, err
@@ -94,6 +106,8 @@ func (w *Writer) enqueue(ctx context.Context, item writeItem) error {
 	select {
 	case w.queue <- item:
 		return nil
+	case <-w.stopping:
+		return ErrWriterClosed
 	case <-ctx.Done():
 		return ErrWriterFull
 	}

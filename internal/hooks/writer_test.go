@@ -66,6 +66,9 @@ func TestWriterAsyncDropsWhenFull(t *testing.T) {
 	if _, err := w.Submit(ctx, Event{Lease: "d"}, nil); !errors.Is(err, ErrWriterFull) {
 		t.Fatalf("Submit on a full queue = %v, want ErrWriterFull", err)
 	}
+	if w.Dropped() != 1 {
+		t.Fatalf("a failed Submit counted as a drop: %d", w.Dropped())
+	}
 
 	close(block)
 	if err := w.Stop(context.Background()); err != nil {
@@ -94,5 +97,104 @@ func TestWriterStopDrainsAndCloses(t *testing.T) {
 	}
 	if w.SubmitAsync(Event{}, nil) {
 		t.Fatal("SubmitAsync after Stop accepted an item")
+	}
+}
+
+func TestWriterStopRetryWaitsForDrain(t *testing.T) {
+	block := make(chan struct{})
+	started := make(chan struct{}, 8)
+	w := NewWriter(func(e Event, _ []byte) (Event, error) {
+		started <- struct{}{}
+		<-block
+		return e, nil
+	}, 8)
+	w.Start()
+	w.SubmitAsync(Event{Lease: "a"}, nil)
+	w.SubmitAsync(Event{Lease: "b"}, nil)
+	<-started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := w.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first Stop = %v, want context deadline exceeded", err)
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+	if err := w.Stop(ctx2); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second Stop while still blocked = %v, want context deadline exceeded", err)
+	}
+
+	close(block)
+	if err := w.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop after the drain = %v, want nil", err)
+	}
+}
+
+func TestWriterStopReleasesSubmitWaitingForRoom(t *testing.T) {
+	block := make(chan struct{})
+	started := make(chan struct{}, 8)
+	w := NewWriter(func(e Event, _ []byte) (Event, error) {
+		started <- struct{}{}
+		<-block
+		return e, nil
+	}, 1)
+	w.Start()
+	w.SubmitAsync(Event{Lease: "a"}, nil)
+	<-started
+	w.SubmitAsync(Event{Lease: "b"}, nil)
+
+	queued := make(chan error, 1)
+	go func() {
+		_, err := w.Submit(context.Background(), Event{Lease: "c"}, nil)
+		queued <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- w.Stop(context.Background()) }()
+	select {
+	case err := <-queued:
+		if !errors.Is(err, ErrWriterClosed) {
+			t.Fatalf("Submit waiting for room = %v, want ErrWriterClosed", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a Submit waiting for room was not released by Stop")
+	}
+
+	close(block)
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("Stop = %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+}
+
+func TestWriterStartTwiceRunsOneConsumer(t *testing.T) {
+	var calls atomic.Int64
+	w := NewWriter(func(e Event, _ []byte) (Event, error) {
+		calls.Add(1)
+		return e, nil
+	}, 8)
+	w.Start()
+	w.Start()
+	w.SubmitAsync(Event{}, nil)
+	waitUntil(t, func() bool { return calls.Load() == 1 })
+	if err := w.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWriterCountsFailedAsyncCommit(t *testing.T) {
+	w := NewWriter(func(Event, []byte) (Event, error) { return Event{}, errors.New("disk") }, 8)
+	w.Start()
+	w.SubmitAsync(Event{}, nil)
+	if err := w.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w.Dropped() != 1 {
+		t.Fatalf("Dropped = %d, want 1 for a failed async commit", w.Dropped())
 	}
 }
