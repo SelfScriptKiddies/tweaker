@@ -39,6 +39,17 @@ let responseRoutesArea = null;
 let responseMessageEl = null;
 let responseSaveButton = null;
 let responseSaving = false;
+let dnsSeq = 0;
+let dnsEntries = [];
+let dnsMessageEl = null;
+let dnsSaveButton = null;
+let dnsSaving = false;
+let zoneSeq = 0;
+let zoneRevision = null;
+let zoneEntries = [];
+let zoneMessageEl = null;
+let zoneSaveButton = null;
+let zoneSaving = false;
 let formFieldSeq = 0;
 
 const CONTENT_TYPE_PRESETS = [
@@ -262,6 +273,12 @@ function selectHooksTab(name) {
   }
   if (name === "response") {
     renderResponseTab();
+  }
+  if (name === "dns") {
+    renderDNSTab();
+  }
+  if (name === "zone") {
+    renderZoneTab();
   }
 }
 
@@ -815,51 +832,58 @@ function validateResponseFields(prefix, response) {
   return errors;
 }
 
-function clearFieldErrors() {
-  const panel = document.getElementById("hooks-response");
-  if (!panel) return;
-  panel.querySelectorAll(".field-error").forEach((el) => {
-    el.textContent = "";
+function clearFieldErrors(panel) {
+  const el = panel || document.getElementById("hooks-response");
+  if (!el) return;
+  el.querySelectorAll(".field-error").forEach((node) => {
+    node.textContent = "";
   });
 }
 
-function setResponseMessage(text, isError) {
-  if (!responseMessageEl) return;
-  responseMessageEl.textContent = "";
-  responseMessageEl.className =
+function setMessage(messageEl, text, isError) {
+  if (!messageEl) return;
+  messageEl.textContent = "";
+  messageEl.className =
     "hooks-message" + (isError ? " error" : "") + (text ? "" : " hidden");
   if (!text) return;
   const line = document.createElement("div");
   line.textContent = text;
-  responseMessageEl.appendChild(line);
+  messageEl.appendChild(line);
 }
 
-function showUnknownFieldErrors(unknown) {
-  if (!responseMessageEl) return;
-  responseMessageEl.textContent = "";
+function setResponseMessage(text, isError) {
+  setMessage(responseMessageEl, text, isError);
+}
+
+function showUnknownFieldErrors(unknown, messageEl) {
+  if (messageEl === undefined) messageEl = responseMessageEl;
+  if (!messageEl) return;
+  messageEl.textContent = "";
   if (!unknown.length) {
-    responseMessageEl.className = "hooks-message hidden";
+    messageEl.className = "hooks-message hidden";
     return;
   }
-  responseMessageEl.className = "hooks-message error";
+  messageEl.className = "hooks-message error";
   const heading = document.createElement("div");
   heading.textContent = "Other errors:";
-  responseMessageEl.appendChild(heading);
+  messageEl.appendChild(heading);
   for (const item of unknown) {
     const line = document.createElement("div");
     line.textContent = (item.field ? item.field + ": " : "") + item.message;
-    responseMessageEl.appendChild(line);
+    messageEl.appendChild(line);
   }
 }
 
-function showFieldErrors(fields) {
-  const panel = document.getElementById("hooks-response");
+function showFieldErrors(fields, panel, messageEl) {
+  if (!panel) panel = document.getElementById("hooks-response");
   if (!panel) return;
-  clearFieldErrors();
-  if (!responseMessageEl) {
-    responseMessageEl = document.createElement("div");
-    responseMessageEl.className = "hooks-message hidden";
-    panel.insertBefore(responseMessageEl, panel.firstChild);
+  if (messageEl === undefined) messageEl = responseMessageEl;
+  clearFieldErrors(panel);
+  if (!messageEl) {
+    messageEl = document.createElement("div");
+    messageEl.className = "hooks-message hidden";
+    panel.insertBefore(messageEl, panel.firstChild);
+    if (panel.id === "hooks-response") responseMessageEl = messageEl;
   }
   const inputs = Array.from(panel.querySelectorAll("[data-field]"));
   const visibleInputs = inputs.filter((el) => !el.closest(".hidden"));
@@ -869,9 +893,16 @@ function showFieldErrors(fields) {
     if (!item) continue;
     const field = item.field == null ? "" : String(item.field);
     const message = item.message == null ? "" : String(item.message);
-    const matches = visibleInputs.filter((el) => el.dataset.field === field);
+    const matchField = (el) => {
+      const own = el.dataset.field || "";
+      return own === field || (own !== "" && field.startsWith(own + "["));
+    };
+    let matches = visibleInputs.filter(matchField);
     let input = matches.find((el) => el.tagName !== "SELECT") || matches[0];
-    if (!input) input = inputs.find((el) => el.dataset.field === field);
+    if (!input) {
+      matches = inputs.filter(matchField);
+      input = matches.find((el) => el.tagName !== "SELECT") || matches[0];
+    }
     if (!input) {
       unknown.push({ field: field, message: message });
       continue;
@@ -882,9 +913,11 @@ function showFieldErrors(fields) {
       errorEl.className = "field-error";
       input.parentNode.insertBefore(errorEl, input.nextSibling);
     }
-    errorEl.textContent = message;
+    errorEl.textContent = errorEl.textContent
+      ? errorEl.textContent + "; " + message
+      : message;
   }
-  showUnknownFieldErrors(unknown);
+  showUnknownFieldErrors(unknown, messageEl);
 }
 
 function responseFields(prefix, initialResponse) {
@@ -1405,6 +1438,402 @@ async function saveLeaseConfig() {
   } finally {
     responseSaving = false;
     if (responseSaveButton) responseSaveButton.disabled = false;
+  }
+}
+
+function syncDNSFields() {
+  dnsEntries.forEach((entry, index) => {
+    entry.input.dataset.field = "txt[" + index + "]";
+  });
+}
+
+function addDNSRow(list, value) {
+  const row = document.createElement("div");
+  row.className = "header-row";
+
+  const cell = document.createElement("div");
+  cell.className = "header-cell";
+  const id = "hook-field-" + ++formFieldSeq;
+  const label = document.createElement("label");
+  label.className = "form-label";
+  label.htmlFor = id;
+  label.textContent = "Value";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "form-input";
+  input.id = id;
+  input.value = value;
+  const error = document.createElement("div");
+  error.className = "field-error";
+  cell.appendChild(label);
+  cell.appendChild(input);
+  cell.appendChild(error);
+
+  const removeButton = document.createElement("button");
+  removeButton.type = "button";
+  removeButton.className = "file-share-button";
+  removeButton.textContent = "Remove";
+
+  const entry = { row: row, input: input };
+  removeButton.addEventListener("click", () => {
+    const index = dnsEntries.indexOf(entry);
+    if (index >= 0) dnsEntries.splice(index, 1);
+    if (row.parentNode) row.parentNode.removeChild(row);
+    syncDNSFields();
+  });
+
+  row.appendChild(cell);
+  row.appendChild(removeButton);
+  list.appendChild(row);
+  dnsEntries.push(entry);
+  syncDNSFields();
+  return entry;
+}
+
+function renderDNSView(view) {
+  const panel = document.getElementById("hooks-dns");
+  if (!panel) return;
+  dnsEntries = [];
+  dnsSaveButton = null;
+  panel.textContent = "";
+
+  dnsMessageEl = document.createElement("div");
+  dnsMessageEl.className = "hooks-message hidden";
+  panel.appendChild(dnsMessageEl);
+
+  const domain = hooksState.status ? hooksState.status.domain : "";
+  const publicIP = hooksState.status ? hooksState.status.public_ip : "";
+  const label = view.label != null ? String(view.label) : hooksState.selected;
+  const host = label + "." + domain;
+
+  const heading = document.createElement("h3");
+  heading.className = "hooks-heading";
+  heading.textContent = "TXT records on " + host;
+  panel.appendChild(heading);
+
+  const list = document.createElement("div");
+  list.className = "headers-list";
+  panel.appendChild(list);
+  const values = Array.isArray(view.txt) ? view.txt : [];
+  for (const value of values) {
+    addDNSRow(list, value == null ? "" : String(value));
+  }
+
+  const addButton = document.createElement("button");
+  addButton.type = "button";
+  addButton.className = "file-share-button";
+  addButton.textContent = "Add record";
+  addButton.addEventListener("click", () => {
+    addDNSRow(list, "");
+  });
+  panel.appendChild(addButton);
+
+  const actions = document.createElement("div");
+  actions.className = "detail-actions";
+  const saveButton = document.createElement("button");
+  saveButton.type = "button";
+  saveButton.className = "file-share-button";
+  saveButton.textContent = "Save";
+  saveButton.disabled = dnsSaving;
+  saveButton.addEventListener("click", saveDNS);
+  dnsSaveButton = saveButton;
+  actions.appendChild(saveButton);
+  panel.appendChild(actions);
+
+  const info = document.createElement("div");
+  info.className = "hooks-empty";
+  info.textContent =
+    "Every name under " +
+    host +
+    " resolves to " +
+    publicIP +
+    " and is logged. The name itself answers A, AAAA and MX with this server.";
+  panel.appendChild(info);
+}
+
+async function renderDNSTab() {
+  const panel = document.getElementById("hooks-dns");
+  if (!panel) return;
+  const seq = ++dnsSeq;
+  const label = hooksState.selected;
+  dnsEntries = [];
+  dnsMessageEl = null;
+  dnsSaveButton = null;
+  panel.textContent = "";
+  if (label === "all") {
+    panel.textContent = "Select a lease.";
+    return;
+  }
+  const res = await api("GET", "/api/hooks/leases/" + encodeURIComponent(label));
+  if (seq !== dnsSeq || hooksState.selected !== label) return;
+  if (!res.ok || !res.data) {
+    const err = document.createElement("div");
+    err.className = "hooks-empty";
+    err.textContent = "Could not load the lease.";
+    panel.appendChild(err);
+    return;
+  }
+  renderDNSView(res.data);
+}
+
+function dropEmptyDNSRows() {
+  for (let i = dnsEntries.length - 1; i >= 0; i--) {
+    const entry = dnsEntries[i];
+    if (entry.input.value !== "") continue;
+    if (entry.row.parentNode) entry.row.parentNode.removeChild(entry.row);
+    dnsEntries.splice(i, 1);
+  }
+  syncDNSFields();
+}
+
+async function saveDNS() {
+  if (dnsSaving) return;
+  const label = hooksState.selected;
+  if (label === "all") return;
+  const panel = document.getElementById("hooks-dns");
+  if (!panel) return;
+  clearFieldErrors(panel);
+  setMessage(dnsMessageEl, "", false);
+  dropEmptyDNSRows();
+  const txt = dnsEntries.map((entry) => entry.input.value);
+  dnsSaving = true;
+  if (dnsSaveButton) dnsSaveButton.disabled = true;
+  try {
+    const loaded = await api("GET", "/api/hooks/leases/" + encodeURIComponent(label));
+    if (hooksState.selected !== label) return;
+    if (!loaded.ok || !loaded.data) {
+      setMessage(dnsMessageEl, "Could not load the lease.", true);
+      return;
+    }
+    const view = loaded.data;
+    const body = {
+      revision: view.revision,
+      cors: !!view.cors,
+      default: view.default,
+      routes: Array.isArray(view.routes) ? view.routes : [],
+      txt: txt,
+    };
+    const res = await api("PUT", "/api/hooks/leases/" + encodeURIComponent(label), body);
+    if (hooksState.selected !== label) return;
+    if (res.status === 409) {
+      setMessage(dnsMessageEl, "This changed elsewhere. Reload the page.", true);
+      return;
+    }
+    if (res.status === 422 && res.data && Array.isArray(res.data.fields)) {
+      showFieldErrors(res.data.fields, panel, dnsMessageEl);
+      return;
+    }
+    if (!res.ok) {
+      const message = res.data && res.data.error ? res.data.error : "Could not save the lease.";
+      setMessage(dnsMessageEl, message, true);
+      return;
+    }
+    if (res.data) {
+      renderDNSView(res.data);
+    } else {
+      await renderDNSTab();
+    }
+  } finally {
+    dnsSaving = false;
+    if (dnsSaveButton) dnsSaveButton.disabled = false;
+  }
+}
+
+function syncZoneFields() {
+  zoneEntries.forEach((entry, index) => {
+    entry.nameInput.dataset.field = "txt[" + index + "].name";
+    entry.valuesInput.dataset.field = "txt[" + index + "].values";
+  });
+}
+
+function zoneValues(textarea) {
+  return textarea.value.split(/\r?\n/).filter((line) => line !== "");
+}
+
+function addZoneField(parent, labelText, control) {
+  const id = "hook-field-" + ++formFieldSeq;
+  control.id = id;
+  const field = document.createElement("div");
+  field.className = "form-field";
+  const label = document.createElement("label");
+  label.className = "form-label";
+  label.htmlFor = id;
+  label.textContent = labelText;
+  const error = document.createElement("div");
+  error.className = "field-error";
+  field.appendChild(label);
+  field.appendChild(control);
+  field.appendChild(error);
+  parent.appendChild(field);
+}
+
+function addZoneRow(list, record) {
+  const source = record || {};
+  const row = document.createElement("div");
+  row.className = "zone-record";
+  const grid = document.createElement("div");
+  grid.className = "form-grid";
+
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.className = "form-input";
+  nameInput.value = source.name == null ? "" : String(source.name);
+  addZoneField(grid, "Name", nameInput);
+
+  const valuesInput = document.createElement("textarea");
+  valuesInput.className = "form-textarea";
+  valuesInput.rows = 3;
+  const values = Array.isArray(source.values) ? source.values : [];
+  valuesInput.value = values.map((v) => (v == null ? "" : String(v))).join("\n");
+  addZoneField(grid, "Values", valuesInput);
+
+  const removeButton = document.createElement("button");
+  removeButton.type = "button";
+  removeButton.className = "file-share-button";
+  removeButton.textContent = "Remove";
+
+  const entry = { row: row, nameInput: nameInput, valuesInput: valuesInput };
+  removeButton.addEventListener("click", () => {
+    const index = zoneEntries.indexOf(entry);
+    if (index >= 0) zoneEntries.splice(index, 1);
+    if (row.parentNode) row.parentNode.removeChild(row);
+    syncZoneFields();
+  });
+
+  row.appendChild(grid);
+  row.appendChild(removeButton);
+  list.appendChild(row);
+  zoneEntries.push(entry);
+  syncZoneFields();
+  return entry;
+}
+
+function renderZoneView(view) {
+  const panel = document.getElementById("hooks-zone");
+  if (!panel) return;
+  zoneEntries = [];
+  zoneSaveButton = null;
+  zoneRevision = view.revision;
+  panel.textContent = "";
+
+  zoneMessageEl = document.createElement("div");
+  zoneMessageEl.className = "hooks-message hidden";
+  panel.appendChild(zoneMessageEl);
+
+  const list = document.createElement("div");
+  list.className = "zone-list";
+  panel.appendChild(list);
+  const records = Array.isArray(view.txt) ? view.txt : [];
+  for (const record of records) {
+    addZoneRow(list, record);
+  }
+
+  const addButton = document.createElement("button");
+  addButton.type = "button";
+  addButton.className = "file-share-button";
+  addButton.textContent = "Add record";
+  addButton.addEventListener("click", () => {
+    addZoneRow(list, { name: "", values: [] });
+  });
+  panel.appendChild(addButton);
+
+  const actions = document.createElement("div");
+  actions.className = "detail-actions";
+  const saveButton = document.createElement("button");
+  saveButton.type = "button";
+  saveButton.className = "file-share-button";
+  saveButton.textContent = "Save";
+  saveButton.disabled = zoneSaving;
+  saveButton.addEventListener("click", saveZone);
+  zoneSaveButton = saveButton;
+  actions.appendChild(saveButton);
+  panel.appendChild(actions);
+
+  const domain = hooksState.status ? hooksState.status.domain : "";
+  const info = document.createElement("div");
+  info.className = "hooks-empty";
+  info.textContent =
+    "Records are served for <name>." +
+    domain +
+    ". Use _acme-challenge to renew the wildcard certificate by DNS-01.";
+  panel.appendChild(info);
+}
+
+async function renderZoneTab() {
+  const panel = document.getElementById("hooks-zone");
+  if (!panel) return;
+  const seq = ++zoneSeq;
+  zoneRevision = null;
+  zoneEntries = [];
+  zoneMessageEl = null;
+  zoneSaveButton = null;
+  panel.textContent = "";
+  if (hooksState.selected !== "all") {
+    panel.textContent = "Select All.";
+    return;
+  }
+  const res = await api("GET", "/api/hooks/zone");
+  if (seq !== zoneSeq || hooksState.selected !== "all") return;
+  if (!res.ok || !res.data) {
+    const err = document.createElement("div");
+    err.className = "hooks-empty";
+    err.textContent = "Could not load the zone.";
+    panel.appendChild(err);
+    return;
+  }
+  renderZoneView(res.data);
+}
+
+function dropEmptyZoneRows() {
+  for (let i = zoneEntries.length - 1; i >= 0; i--) {
+    const entry = zoneEntries[i];
+    if (entry.nameInput.value !== "" || zoneValues(entry.valuesInput).length > 0) continue;
+    if (entry.row.parentNode) entry.row.parentNode.removeChild(entry.row);
+    zoneEntries.splice(i, 1);
+  }
+  syncZoneFields();
+}
+
+async function saveZone() {
+  if (zoneSaving) return;
+  if (zoneRevision === null || zoneRevision === undefined) return;
+  if (hooksState.selected !== "all") return;
+  const panel = document.getElementById("hooks-zone");
+  if (!panel) return;
+  clearFieldErrors(panel);
+  setMessage(zoneMessageEl, "", false);
+  dropEmptyZoneRows();
+  const txt = zoneEntries.map((entry) => ({
+    name: entry.nameInput.value,
+    values: zoneValues(entry.valuesInput),
+  }));
+  const revision = zoneRevision;
+  zoneSaving = true;
+  if (zoneSaveButton) zoneSaveButton.disabled = true;
+  try {
+    const res = await api("PUT", "/api/hooks/zone", { revision: revision, txt: txt });
+    if (hooksState.selected !== "all") return;
+    if (res.status === 409) {
+      setMessage(zoneMessageEl, "This changed elsewhere. Reload the page.", true);
+      return;
+    }
+    if (res.status === 422 && res.data && Array.isArray(res.data.fields)) {
+      showFieldErrors(res.data.fields, panel, zoneMessageEl);
+      return;
+    }
+    if (!res.ok) {
+      const message = res.data && res.data.error ? res.data.error : "Could not save the zone.";
+      setMessage(zoneMessageEl, message, true);
+      return;
+    }
+    if (res.data) {
+      renderZoneView(res.data);
+    } else {
+      await renderZoneTab();
+    }
+  } finally {
+    zoneSaving = false;
+    if (zoneSaveButton) zoneSaveButton.disabled = false;
   }
 }
 

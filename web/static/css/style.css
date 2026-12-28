@@ -1141,6 +1141,24 @@ body.hooks-all .inbox-table .lease-col {
   padding: 2px 12px;
   font-size: 11px;
 }
+.zone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.zone-record {
+  padding: 8px 10px;
+  border: 1px dashed #888;
+  border-radius: 4px;
+  background: #f0f0f0;
+}
+.zone-record .form-grid {
+  margin-bottom: 6px;
+}
+.zone-record .form-textarea {
+  min-height: 60px;
+}
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
