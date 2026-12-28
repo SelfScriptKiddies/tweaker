@@ -75,7 +75,14 @@ func TestServiceCreatesRandomLease(t *testing.T) {
 
 func TestServiceSaveValidates(t *testing.T) {
 	svc := testService(t)
-	l, _ := svc.CreateLease("demo")
+	l, err := svc.CreateLease("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err = svc.SaveLease(l); err != nil {
+		t.Fatalf("saving an unchanged lease: %v", err)
+	}
+
 	l.Default.Status = 42
 	if _, err := svc.SaveLease(l); err == nil {
 		t.Fatal("an invalid lease was saved")
@@ -106,6 +113,17 @@ func TestServiceStoreFailure(t *testing.T) {
 	if svc.RecordAsync(Event{Lease: "demo"}, nil) {
 		t.Fatal("RecordAsync accepted without a store")
 	}
+	if _, err := svc.CreateLease("demo"); !errors.Is(err, ErrStoreUnavailable) {
+		t.Fatalf("CreateLease without a store = %v, want ErrStoreUnavailable", err)
+	}
+	if _, err := svc.SaveLease(Lease{Label: "demo"}); !errors.Is(err, ErrStoreUnavailable) {
+		t.Fatalf("SaveLease without a store = %v, want ErrStoreUnavailable", err)
+	}
+	if _, err := svc.SaveZone(Zone{}); !errors.Is(err, ErrStoreUnavailable) {
+		t.Fatalf("SaveZone without a store = %v, want ErrStoreUnavailable", err)
+	}
+
+	svc.Shutdown(context.Background())
 }
 
 func TestServiceRecord(t *testing.T) {
@@ -125,10 +143,18 @@ func TestServiceRecord(t *testing.T) {
 
 func TestServicePurgesOldEvents(t *testing.T) {
 	svc := testService(t)
-	svc.Record(context.Background(), Event{Lease: "demo", Time: time.Now().Add(-200 * time.Hour), Proto: ProtoHTTP, HTTP: &HTTPEvent{}}, nil)
+	old := Event{Lease: "demo", Time: time.Now().Add(-200 * time.Hour), Proto: ProtoHTTP, HTTP: &HTTPEvent{}}
+	if _, err := svc.Record(context.Background(), old, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, _ := svc.Store().Usage(); n != 1 {
+		t.Fatalf("events before the purge = %d, want 1", n)
+	}
+
 	svc.purge()
+
 	if n, _, _ := svc.Store().Usage(); n != 0 {
-		t.Fatalf("events after purge = %d, want 0", n)
+		t.Fatalf("events after the purge = %d, want 0", n)
 	}
 }
 

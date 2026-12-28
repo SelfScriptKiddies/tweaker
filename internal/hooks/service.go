@@ -175,7 +175,9 @@ func (s *Service) Shutdown(ctx context.Context) {
 			}
 		}
 		if s.store != nil {
-			s.store.Close()
+			if err := s.store.Close(); err != nil {
+				s.log.Error("hooks event store close failed", zap.Error(err))
+			}
 		}
 	})
 }
