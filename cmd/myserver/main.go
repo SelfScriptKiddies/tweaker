@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -114,12 +115,12 @@ func main() {
 	mux.Handle("/dl/", http.StripPrefix("/dl/", handler.PublicDownloadNoListing(cfg.Files.Directory)))
 
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
-	web, err := webserver.New(addr, middleware.SecurityHeaders(middleware.AuthMiddleware(authConfig)(mux)))
+	httpSrv, err := webserver.New(addr, middleware.SecurityHeaders(middleware.AuthMiddleware(authConfig)(mux)))
 	if err != nil {
 		log.Fatal("Server error", zap.Error(err))
 	}
 	log.Info("Server started",
-		zap.String("addr", web.Addr().String()),
+		zap.String("addr", httpSrv.Addr().String()),
 		zap.Int("shell_port", cfg.Shells.ListenPort))
 
 	stop := make(chan struct{})
@@ -132,8 +133,12 @@ func main() {
 		close(stop)
 	}()
 
-	if err := web.Serve(stop); err != nil {
-		log.Fatal("Server error", zap.Error(err))
+	if err := httpSrv.Serve(stop); err != nil {
+		if errors.Is(err, webserver.ErrStopTimedOut) {
+			log.Warn("Grace period expired, remaining connections closed")
+		} else {
+			log.Fatal("Server error", zap.Error(err))
+		}
 	}
 	shellManager.Close()
 	log.Info("Server stopped")

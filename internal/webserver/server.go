@@ -8,9 +8,12 @@ import (
 	"time"
 )
 
+var ErrStopTimedOut = errors.New("grace period expired before all connections closed")
+
 type Server struct {
-	ln  net.Listener
-	srv *http.Server
+	ln    net.Listener
+	srv   *http.Server
+	grace time.Duration
 }
 
 func New(addr string, h http.Handler) (*Server, error) {
@@ -19,7 +22,8 @@ func New(addr string, h http.Handler) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		ln: ln,
+		ln:    ln,
+		grace: 10 * time.Second,
 		srv: &http.Server{
 			Handler:           h,
 			ReadHeaderTimeout: 10 * time.Second,
@@ -43,9 +47,13 @@ func (s *Server) Serve(stop <-chan struct{}) error {
 	case err := <-errCh:
 		return err
 	case <-stop:
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), s.grace)
 		defer cancel()
 		if err := s.srv.Shutdown(ctx); err != nil {
+			s.srv.Close()
+			if errors.Is(err, context.DeadlineExceeded) {
+				return ErrStopTimedOut
+			}
 			return err
 		}
 		<-errCh
