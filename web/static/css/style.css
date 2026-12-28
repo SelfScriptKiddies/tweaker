@@ -988,6 +988,159 @@ body.hooks-all .inbox-table .lease-col {
   font-size: 11px;
   padding: 6px 8px;
 }
+.hooks-heading {
+  margin: 14px 0 6px;
+  font-size: 13px;
+  font-weight: bold;
+  color: #000;
+}
+.hooks-message {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px dashed #000;
+  border-radius: 4px;
+  background: #f0f0f0;
+  color: #000;
+  font-size: 12px;
+}
+.hooks-message.error {
+  border-color: #000;
+  font-weight: bold;
+}
+.hooks-message.hidden {
+  display: none;
+}
+.form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+  max-width: 720px;
+}
+.form-field {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 2px 10px;
+  align-items: start;
+}
+.form-field.hidden {
+  display: none;
+}
+.form-label {
+  font-size: 12px;
+  color: #000;
+  padding-top: 4px;
+}
+.form-input,
+.form-textarea {
+  width: 100%;
+  max-width: 420px;
+  padding: 5px 8px;
+  font-family: inherit;
+  font-size: 12px;
+  color: #000;
+  background: #fff;
+  border: 1px solid #ccc;
+  border-radius: 3px;
+  outline: none;
+}
+.form-textarea {
+  max-width: none;
+  min-height: 120px;
+  resize: vertical;
+}
+.form-input:focus,
+.form-textarea:focus {
+  border-color: #000;
+}
+.form-field > .form-checkbox {
+  justify-self: start;
+  width: auto;
+  margin-top: 3px;
+}
+.field-error {
+  grid-column: 2;
+  color: #000;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.field-error:empty {
+  display: none;
+}
+.headers-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.headers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.header-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.header-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+.header-cell .form-label {
+  font-size: 10px;
+  color: #888;
+  padding-top: 0;
+}
+.header-cell .form-input {
+  max-width: none;
+}
+.route-editor {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px dashed #888;
+  border-radius: 4px;
+  background: #f0f0f0;
+}
+.route-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.route-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 8px;
+  border: 1px solid #f0f0f0;
+  border-radius: 3px;
+  color: #000;
+}
+.route-path {
+  flex: 1 1 160px;
+  min-width: 0;
+  word-break: break-all;
+}
+.route-status {
+  color: #888;
+}
+.route-ct {
+  color: #888;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.route-row .file-share-button {
+  padding: 2px 12px;
+  font-size: 11px;
+}
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,

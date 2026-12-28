@@ -27,6 +27,24 @@ let leaseHeaderSeq = 0;
 let inboxLoads = 0;
 let inboxPollRunning = false;
 
+let responseSeq = 0;
+let responseLeaseView = null;
+let responseCorsInput = null;
+let responseDefaultFields = null;
+let responseRoutes = [];
+let responseOpenRoute = -1;
+let responseRouteFields = null;
+let responseRoutePathInput = null;
+let responseRoutesArea = null;
+let responseMessageEl = null;
+let formFieldSeq = 0;
+
+const CONTENT_TYPE_PRESETS = [
+  "text/plain; charset=utf-8",
+  "application/json",
+  "text/html; charset=utf-8",
+];
+
 async function api(method, path, body) {
   try {
     const opts = { method: method, headers: {} };
@@ -216,6 +234,7 @@ function selectLease(label) {
   if (zoneTab) zoneTab.classList.toggle("hidden", !allMode);
 
   selectHooksTab("inbox");
+  renderResponseTab();
   loadInbox();
 }
 
@@ -238,6 +257,9 @@ function selectHooksTab(name) {
     startInboxPolling();
   } else {
     stopInboxPolling();
+  }
+  if (name === "response") {
+    renderResponseTab();
   }
 }
 
@@ -715,6 +737,659 @@ async function clearLeaseEvents() {
     return;
   }
   await loadInbox();
+}
+
+function cloneResponse(raw) {
+  const src = raw || {};
+  let status = 200;
+  if (src.status !== undefined && src.status !== null) status = Number(src.status);
+  let delay = 0;
+  if (src.delay_ms !== undefined && src.delay_ms !== null) delay = Number(src.delay_ms);
+  const headers = Array.isArray(src.headers)
+    ? src.headers.map((h) => ({
+        name: h && h.name != null ? String(h.name) : "",
+        value: h && h.value != null ? String(h.value) : "",
+      }))
+    : [];
+  return {
+    status: Number.isFinite(status) ? status : 200,
+    delay_ms: Number.isFinite(delay) ? delay : 0,
+    headers: headers,
+    body: src.body == null ? "" : String(src.body),
+  };
+}
+
+function emptyResponse() {
+  return { status: 200, delay_ms: 0, headers: [], body: "" };
+}
+
+function splitContentTypeHeaders(headers) {
+  let contentType = null;
+  const rest = [];
+  for (const h of headers || []) {
+    const name = h && h.name != null ? String(h.name) : "";
+    const value = h && h.value != null ? String(h.value) : "";
+    if (contentType === null && name.toLowerCase() === "content-type") {
+      contentType = value;
+    } else {
+      rest.push({ name: name, value: value });
+    }
+  }
+  return { contentType: contentType, rest: rest };
+}
+
+function contentTypeOf(response) {
+  const headers = response && Array.isArray(response.headers) ? response.headers : [];
+  for (const h of headers) {
+    if (h && String(h.name || "").toLowerCase() === "content-type") {
+      return h.value == null ? "" : String(h.value);
+    }
+  }
+  return "";
+}
+
+function isJSONContentType(value) {
+  if (!value) return false;
+  const media = String(value).split(";")[0].trim().toLowerCase();
+  return media === "application/json" || media.endsWith("+json");
+}
+
+function validateResponseFields(prefix, response) {
+  const errors = [];
+  if (!Number.isInteger(response.status) || response.status < 200 || response.status > 599) {
+    errors.push({ field: prefix + ".status", message: "status must be between 200 and 599" });
+  }
+  if (!Number.isInteger(response.delay_ms) || response.delay_ms < 0 || response.delay_ms > 10000) {
+    errors.push({ field: prefix + ".delay_ms", message: "delay must be between 0 and 10000 ms" });
+  }
+  const contentType = contentTypeOf(response);
+  if (isJSONContentType(contentType) && response.body !== "") {
+    try {
+      JSON.parse(response.body);
+    } catch (_) {
+      errors.push({ field: prefix + ".body", message: "body must be valid JSON" });
+    }
+  }
+  return errors;
+}
+
+function clearFieldErrors() {
+  const panel = document.getElementById("hooks-response");
+  if (!panel) return;
+  panel.querySelectorAll(".field-error").forEach((el) => {
+    el.textContent = "";
+  });
+}
+
+function setResponseMessage(text, isError) {
+  if (!responseMessageEl) return;
+  responseMessageEl.textContent = "";
+  responseMessageEl.className =
+    "hooks-message" + (isError ? " error" : "") + (text ? "" : " hidden");
+  if (!text) return;
+  const line = document.createElement("div");
+  line.textContent = text;
+  responseMessageEl.appendChild(line);
+}
+
+function showUnknownFieldErrors(unknown) {
+  if (!responseMessageEl) return;
+  responseMessageEl.textContent = "";
+  if (!unknown.length) {
+    responseMessageEl.className = "hooks-message hidden";
+    return;
+  }
+  responseMessageEl.className = "hooks-message error";
+  const heading = document.createElement("div");
+  heading.textContent = "Other errors:";
+  responseMessageEl.appendChild(heading);
+  for (const item of unknown) {
+    const line = document.createElement("div");
+    line.textContent = (item.field ? item.field + ": " : "") + item.message;
+    responseMessageEl.appendChild(line);
+  }
+}
+
+function showFieldErrors(fields) {
+  const panel = document.getElementById("hooks-response");
+  if (!panel) return;
+  clearFieldErrors();
+  if (!responseMessageEl) {
+    responseMessageEl = document.createElement("div");
+    responseMessageEl.className = "hooks-message hidden";
+    panel.insertBefore(responseMessageEl, panel.firstChild);
+  }
+  const inputs = Array.from(panel.querySelectorAll("[data-field]"));
+  const visibleInputs = inputs.filter((el) => !el.closest(".hidden"));
+  const unknown = [];
+  const list = Array.isArray(fields) ? fields : [];
+  for (const item of list) {
+    if (!item) continue;
+    const field = item.field == null ? "" : String(item.field);
+    const message = item.message == null ? "" : String(item.message);
+    const matches = visibleInputs.filter((el) => el.dataset.field === field);
+    let input = matches.find((el) => el.tagName !== "SELECT") || matches[0];
+    if (!input) input = inputs.find((el) => el.dataset.field === field);
+    if (!input) {
+      unknown.push({ field: field, message: message });
+      continue;
+    }
+    let errorEl = input.nextElementSibling;
+    if (!errorEl || !errorEl.classList.contains("field-error")) {
+      errorEl = document.createElement("div");
+      errorEl.className = "field-error";
+      input.parentNode.insertBefore(errorEl, input.nextSibling);
+    }
+    errorEl.textContent = message;
+  }
+  showUnknownFieldErrors(unknown);
+}
+
+function responseFields(prefix, initialResponse) {
+  const initial = cloneResponse(initialResponse);
+  const root = document.createElement("div");
+  root.className = "form-grid";
+
+  const addField = (labelText, control) => {
+    const id = "hook-field-" + ++formFieldSeq;
+    control.id = id;
+    const row = document.createElement("div");
+    row.className = "form-field";
+    const label = document.createElement("label");
+    label.className = "form-label";
+    label.htmlFor = id;
+    label.textContent = labelText;
+    const error = document.createElement("div");
+    error.className = "field-error";
+    row.appendChild(label);
+    row.appendChild(control);
+    row.appendChild(error);
+    root.appendChild(row);
+    return { row: row, label: label, error: error };
+  };
+
+  const statusInput = document.createElement("input");
+  statusInput.type = "number";
+  statusInput.className = "form-input";
+  statusInput.min = "200";
+  statusInput.max = "599";
+  statusInput.dataset.field = prefix + ".status";
+  statusInput.value = String(initial.status);
+  addField("Status", statusInput);
+
+  const delayInput = document.createElement("input");
+  delayInput.type = "number";
+  delayInput.className = "form-input";
+  delayInput.min = "0";
+  delayInput.max = "10000";
+  delayInput.dataset.field = prefix + ".delay_ms";
+  delayInput.value = String(initial.delay_ms);
+  addField("Delay in ms", delayInput);
+
+  const split = splitContentTypeHeaders(initial.headers);
+  let selectedContentType = "";
+  let customContentType = "";
+  if (split.contentType !== null) {
+    if (CONTENT_TYPE_PRESETS.indexOf(split.contentType) >= 0) {
+      selectedContentType = split.contentType;
+    } else {
+      selectedContentType = "custom";
+      customContentType = split.contentType;
+    }
+  }
+
+  const contentTypeSelect = document.createElement("select");
+  contentTypeSelect.className = "form-input";
+  contentTypeSelect.dataset.field = prefix + ".headers[0].name";
+  const addOption = (value, text) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    contentTypeSelect.appendChild(option);
+  };
+  addOption("", "(server default)");
+  for (const preset of CONTENT_TYPE_PRESETS) addOption(preset, preset);
+  addOption("custom", "custom");
+  contentTypeSelect.value = selectedContentType;
+  addField("Content type", contentTypeSelect);
+
+  const customInput = document.createElement("input");
+  customInput.type = "text";
+  customInput.className = "form-input";
+  customInput.dataset.field = prefix + ".headers[0].value";
+  customInput.value = customContentType;
+  const customField = addField("Content-Type value", customInput);
+
+  const syncCustomVisibility = () => {
+    customField.row.classList.toggle("hidden", contentTypeSelect.value !== "custom");
+  };
+
+  const headersField = document.createElement("div");
+  headersField.className = "form-field";
+  const headersLabel = document.createElement("span");
+  headersLabel.className = "form-label";
+  headersLabel.textContent = "Extra headers";
+  const headersBlock = document.createElement("div");
+  headersBlock.className = "headers-block";
+  const headersList = document.createElement("div");
+  headersList.className = "headers-list";
+  const headerRows = [];
+
+  const syncHeaderFields = () => {
+    const offset = contentTypeSelect.value === "" ? 0 : 1;
+    headerRows.forEach((entry, index) => {
+      const wireIndex = index + offset;
+      entry.nameInput.dataset.field = prefix + ".headers[" + wireIndex + "].name";
+      entry.valueInput.dataset.field = prefix + ".headers[" + wireIndex + "].value";
+    });
+  };
+
+  const addHeaderRow = (name, value) => {
+    const row = document.createElement("div");
+    row.className = "header-row";
+
+    const nameCell = document.createElement("div");
+    nameCell.className = "header-cell";
+    const nameId = "hook-field-" + ++formFieldSeq;
+    const nameLabel = document.createElement("label");
+    nameLabel.className = "form-label";
+    nameLabel.htmlFor = nameId;
+    nameLabel.textContent = "Name";
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "form-input";
+    nameInput.id = nameId;
+    nameInput.value = name;
+    const nameError = document.createElement("div");
+    nameError.className = "field-error";
+    nameCell.appendChild(nameLabel);
+    nameCell.appendChild(nameInput);
+    nameCell.appendChild(nameError);
+
+    const valueCell = document.createElement("div");
+    valueCell.className = "header-cell";
+    const valueId = "hook-field-" + ++formFieldSeq;
+    const valueLabel = document.createElement("label");
+    valueLabel.className = "form-label";
+    valueLabel.htmlFor = valueId;
+    valueLabel.textContent = "Value";
+    const valueInput = document.createElement("input");
+    valueInput.type = "text";
+    valueInput.className = "form-input";
+    valueInput.id = valueId;
+    valueInput.value = value;
+    const valueError = document.createElement("div");
+    valueError.className = "field-error";
+    valueCell.appendChild(valueLabel);
+    valueCell.appendChild(valueInput);
+    valueCell.appendChild(valueError);
+
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.className = "file-share-button";
+    removeButton.textContent = "Remove";
+
+    const entry = { row: row, nameInput: nameInput, valueInput: valueInput };
+    removeButton.addEventListener("click", () => {
+      const index = headerRows.indexOf(entry);
+      if (index >= 0) headerRows.splice(index, 1);
+      if (row.parentNode) row.parentNode.removeChild(row);
+      syncHeaderFields();
+    });
+
+    row.appendChild(nameCell);
+    row.appendChild(valueCell);
+    row.appendChild(removeButton);
+    headersList.appendChild(row);
+    headerRows.push(entry);
+    return entry;
+  };
+
+  const addHeaderButton = document.createElement("button");
+  addHeaderButton.type = "button";
+  addHeaderButton.className = "file-share-button";
+  addHeaderButton.textContent = "Add header";
+  addHeaderButton.addEventListener("click", () => {
+    addHeaderRow("", "");
+    syncHeaderFields();
+  });
+
+  for (const header of split.rest) addHeaderRow(header.name, header.value);
+  headersBlock.appendChild(headersList);
+  headersBlock.appendChild(addHeaderButton);
+  headersField.appendChild(headersLabel);
+  headersField.appendChild(headersBlock);
+  root.appendChild(headersField);
+
+  const bodyInput = document.createElement("textarea");
+  bodyInput.className = "form-textarea";
+  bodyInput.rows = 10;
+  bodyInput.dataset.field = prefix + ".body";
+  bodyInput.value = initial.body;
+  addField("Body", bodyInput);
+
+  contentTypeSelect.addEventListener("change", () => {
+    syncCustomVisibility();
+    syncHeaderFields();
+  });
+  syncCustomVisibility();
+  syncHeaderFields();
+
+  const collect = () => {
+    syncHeaderFields();
+    const headers = [];
+    if (contentTypeSelect.value !== "") {
+      headers.push({
+        name: "Content-Type",
+        value:
+          contentTypeSelect.value === "custom"
+            ? customInput.value
+            : contentTypeSelect.value,
+      });
+    }
+    for (const entry of headerRows) {
+      const name = entry.nameInput.value;
+      const value = entry.valueInput.value;
+      if (name === "" && value === "") continue;
+      headers.push({ name: name, value: value });
+    }
+    return {
+      status: Number(statusInput.value),
+      delay_ms: Number(delayInput.value),
+      headers: headers,
+      body: bodyInput.value,
+    };
+  };
+
+  return { root: root, collect: collect };
+}
+
+async function renderResponseTab() {
+  const panel = document.getElementById("hooks-response");
+  if (!panel) return;
+  const seq = ++responseSeq;
+  const label = hooksState.selected;
+  if (label === "all") {
+    responseLeaseView = null;
+    responseDefaultFields = null;
+    responseRoutes = [];
+    responseOpenRoute = -1;
+    responseRouteFields = null;
+    responseRoutePathInput = null;
+    responseMessageEl = null;
+    panel.textContent = "Select a lease.";
+    return;
+  }
+  const res = await api("GET", "/api/hooks/leases/" + encodeURIComponent(label));
+  if (seq !== responseSeq || hooksState.selected !== label) return;
+  if (!res.ok || !res.data) {
+    responseLeaseView = null;
+    panel.textContent = "";
+    const err = document.createElement("div");
+    err.className = "hooks-empty";
+    err.textContent = "Could not load the lease.";
+    panel.appendChild(err);
+    return;
+  }
+  renderResponseView(res.data);
+}
+
+function renderResponseView(view) {
+  const panel = document.getElementById("hooks-response");
+  if (!panel) return;
+  responseLeaseView = view;
+  responseDefaultFields = null;
+  responseRouteFields = null;
+  responseRoutePathInput = null;
+  responseOpenRoute = -1;
+  responseRoutes = (Array.isArray(view.routes) ? view.routes : []).map((route) => ({
+    path: route && route.path != null ? String(route.path) : "",
+    response: cloneResponse(route && route.response),
+  }));
+  panel.textContent = "";
+
+  responseMessageEl = document.createElement("div");
+  responseMessageEl.className = "hooks-message hidden";
+  panel.appendChild(responseMessageEl);
+
+  const corsGrid = document.createElement("div");
+  corsGrid.className = "form-grid";
+  const corsField = document.createElement("div");
+  corsField.className = "form-field";
+  const corsId = "hook-field-" + ++formFieldSeq;
+  const corsLabel = document.createElement("label");
+  corsLabel.className = "form-label";
+  corsLabel.htmlFor = corsId;
+  corsLabel.textContent = "CORS";
+  const corsInput = document.createElement("input");
+  corsInput.type = "checkbox";
+  corsInput.className = "form-checkbox";
+  corsInput.id = corsId;
+  corsInput.checked = !!view.cors;
+  const corsError = document.createElement("div");
+  corsError.className = "field-error";
+  corsField.appendChild(corsLabel);
+  corsField.appendChild(corsInput);
+  corsField.appendChild(corsError);
+  corsGrid.appendChild(corsField);
+  panel.appendChild(corsGrid);
+  responseCorsInput = corsInput;
+
+  const defaultHeading = document.createElement("h3");
+  defaultHeading.className = "hooks-heading";
+  defaultHeading.textContent = "Default response";
+  panel.appendChild(defaultHeading);
+  responseDefaultFields = responseFields("default", view.default);
+  panel.appendChild(responseDefaultFields.root);
+
+  const routesHeading = document.createElement("h3");
+  routesHeading.className = "hooks-heading";
+  routesHeading.textContent = "Routes";
+  panel.appendChild(routesHeading);
+  responseRoutesArea = document.createElement("div");
+  panel.appendChild(responseRoutesArea);
+  renderRoutesArea();
+
+  const actions = document.createElement("div");
+  actions.className = "detail-actions";
+  const saveButton = document.createElement("button");
+  saveButton.type = "button";
+  saveButton.className = "file-share-button";
+  saveButton.textContent = "Save";
+  saveButton.addEventListener("click", saveLeaseConfig);
+  actions.appendChild(saveButton);
+  panel.appendChild(actions);
+}
+
+function flushRouteEditor() {
+  if (responseOpenRoute < 0 || !responseRouteFields || !responseRoutePathInput) return;
+  const route = responseRoutes[responseOpenRoute];
+  if (!route) return;
+  route.path = responseRoutePathInput.value;
+  route.response = responseRouteFields.collect();
+}
+
+function renderRoutesArea() {
+  if (!responseRoutesArea) return;
+  const area = responseRoutesArea;
+  area.textContent = "";
+  responseRouteFields = null;
+  responseRoutePathInput = null;
+
+  if (responseOpenRoute >= 0 && responseOpenRoute < responseRoutes.length) {
+    const index = responseOpenRoute;
+    const route = responseRoutes[index];
+    const editor = document.createElement("div");
+    editor.className = "route-editor";
+
+    const pathGrid = document.createElement("div");
+    pathGrid.className = "form-grid";
+    const pathField = document.createElement("div");
+    pathField.className = "form-field";
+    const pathId = "hook-field-" + ++formFieldSeq;
+    const pathLabel = document.createElement("label");
+    pathLabel.className = "form-label";
+    pathLabel.htmlFor = pathId;
+    pathLabel.textContent = "Path";
+    const pathInput = document.createElement("input");
+    pathInput.type = "text";
+    pathInput.className = "form-input";
+    pathInput.id = pathId;
+    pathInput.dataset.field = "routes[" + index + "].path";
+    pathInput.value = route.path;
+    const pathError = document.createElement("div");
+    pathError.className = "field-error";
+    pathField.appendChild(pathLabel);
+    pathField.appendChild(pathInput);
+    pathField.appendChild(pathError);
+    pathGrid.appendChild(pathField);
+    editor.appendChild(pathGrid);
+
+    const fields = responseFields("routes[" + index + "].response", route.response);
+    responseRouteFields = fields;
+    responseRoutePathInput = pathInput;
+    editor.appendChild(fields.root);
+    area.appendChild(editor);
+  }
+
+  const list = document.createElement("div");
+  list.className = "route-list";
+  responseRoutes.forEach((route, index) => {
+    const row = document.createElement("div");
+    row.className = "route-row";
+
+    const pathEl = document.createElement("span");
+    pathEl.className = "route-path";
+    pathEl.textContent = route.path;
+    const statusEl = document.createElement("span");
+    statusEl.className = "route-status";
+    statusEl.textContent = String(route.response.status);
+    const contentTypeEl = document.createElement("span");
+    contentTypeEl.className = "route-ct";
+    const rawContentType = contentTypeOf(route.response);
+    contentTypeEl.textContent = rawContentType || "(server default)";
+
+    const editButton = document.createElement("button");
+    editButton.type = "button";
+    editButton.className = "file-share-button";
+    editButton.textContent = "Edit";
+    editButton.addEventListener("click", () => {
+      flushRouteEditor();
+      responseOpenRoute = index;
+      renderRoutesArea();
+    });
+
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.className = "file-share-button";
+    removeButton.textContent = "Remove";
+    removeButton.addEventListener("click", () => {
+      const wasOpen = responseOpenRoute;
+      if (wasOpen >= 0 && wasOpen !== index) flushRouteEditor();
+      responseRoutes.splice(index, 1);
+      if (wasOpen === index) {
+        responseOpenRoute = -1;
+      } else if (wasOpen > index) {
+        responseOpenRoute = wasOpen - 1;
+      }
+      renderRoutesArea();
+    });
+
+    row.appendChild(pathEl);
+    row.appendChild(statusEl);
+    row.appendChild(contentTypeEl);
+    row.appendChild(editButton);
+    row.appendChild(removeButton);
+    list.appendChild(row);
+  });
+  area.appendChild(list);
+
+  const addButton = document.createElement("button");
+  addButton.type = "button";
+  addButton.className = "file-share-button";
+  addButton.textContent = "Add route";
+  addButton.addEventListener("click", () => {
+    flushRouteEditor();
+    responseRoutes.push({ path: "", response: emptyResponse() });
+    responseOpenRoute = responseRoutes.length - 1;
+    renderRoutesArea();
+  });
+  area.appendChild(addButton);
+}
+
+function openRouteForErrors(fields) {
+  if (!Array.isArray(fields)) return;
+  for (const item of fields) {
+    if (!item || typeof item.field !== "string") continue;
+    const match = item.field.match(/^routes\[(\d+)\]/);
+    if (!match) continue;
+    const index = Number(match[1]);
+    if (index >= 0 && index < responseRoutes.length && index !== responseOpenRoute) {
+      flushRouteEditor();
+      responseOpenRoute = index;
+      renderRoutesArea();
+    }
+    return;
+  }
+}
+
+async function saveLeaseConfig() {
+  if (!responseLeaseView || !responseDefaultFields) return;
+  const label = hooksState.selected;
+  const seq = ++responseSeq;
+  clearFieldErrors();
+  setResponseMessage("", false);
+  flushRouteEditor();
+
+  const defaultResponse = responseDefaultFields.collect();
+  const routes = responseRoutes.map((route) => ({
+    path: route.path,
+    response: route.response,
+  }));
+
+  const errors = validateResponseFields("default", defaultResponse);
+  routes.forEach((route, index) => {
+    if (!route.path.startsWith("/")) {
+      errors.push({ field: "routes[" + index + "].path", message: "path must start with /" });
+    }
+    const responseErrors = validateResponseFields(
+      "routes[" + index + "].response",
+      route.response
+    );
+    for (const item of responseErrors) errors.push(item);
+  });
+  if (errors.length) {
+    openRouteForErrors(errors);
+    showFieldErrors(errors);
+    return;
+  }
+
+  const body = {
+    revision: responseLeaseView.revision,
+    cors: responseCorsInput ? responseCorsInput.checked : false,
+    default: defaultResponse,
+    routes: routes,
+    txt: Array.isArray(responseLeaseView.txt) ? responseLeaseView.txt.slice() : [],
+  };
+  const res = await api("PUT", "/api/hooks/leases/" + encodeURIComponent(label), body);
+  if (seq !== responseSeq || hooksState.selected !== label) return;
+  if (res.status === 409) {
+    setResponseMessage("This lease changed elsewhere. Reload the page.", true);
+    return;
+  }
+  if (res.status === 422 && res.data && Array.isArray(res.data.fields)) {
+    openRouteForErrors(res.data.fields);
+    showFieldErrors(res.data.fields);
+    return;
+  }
+  if (!res.ok) {
+    const message = res.data && res.data.error ? res.data.error : "Could not save the lease.";
+    setResponseMessage(message, true);
+    return;
+  }
+  if (res.data) {
+    renderResponseView(res.data);
+  }
 }
 
 document.querySelectorAll(".hooks-tab").forEach((btn) => {
