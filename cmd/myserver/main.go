@@ -6,11 +6,14 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/SelfScriptKiddies/tweaker/internal/config"
 	"github.com/SelfScriptKiddies/tweaker/internal/handler"
 	"github.com/SelfScriptKiddies/tweaker/internal/middleware"
 	tmpl "github.com/SelfScriptKiddies/tweaker/internal/template"
+	"github.com/SelfScriptKiddies/tweaker/internal/webserver"
 	"github.com/SelfScriptKiddies/tweaker/web"
 	"go.uber.org/zap"
 )
@@ -111,11 +114,27 @@ func main() {
 	mux.Handle("/dl/", http.StripPrefix("/dl/", handler.PublicDownloadNoListing(cfg.Files.Directory)))
 
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
-	log.Info("Server started",
-		zap.String("addr", addr),
-		zap.Int("shell_port", cfg.Shells.ListenPort))
-
-	if err := http.ListenAndServe(addr, middleware.SecurityHeaders(middleware.AuthMiddleware(authConfig)(mux))); err != nil {
+	web, err := webserver.New(addr, middleware.SecurityHeaders(middleware.AuthMiddleware(authConfig)(mux)))
+	if err != nil {
 		log.Fatal("Server error", zap.Error(err))
 	}
+	log.Info("Server started",
+		zap.String("addr", web.Addr().String()),
+		zap.Int("shell_port", cfg.Shells.ListenPort))
+
+	stop := make(chan struct{})
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		sig := <-signals
+		log.Info("Stopping", zap.String("signal", sig.String()))
+		signal.Stop(signals)
+		close(stop)
+	}()
+
+	if err := web.Serve(stop); err != nil {
+		log.Fatal("Server error", zap.Error(err))
+	}
+	shellManager.Close()
+	log.Info("Server stopped")
 }
