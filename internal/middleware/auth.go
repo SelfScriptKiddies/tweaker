@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
 	"strings"
@@ -50,9 +52,15 @@ func AuthMiddleware(config AuthConfig) func(http.Handler) http.Handler {
 	}
 }
 
+func passwordMatches(got, want string) bool {
+	gotHash := sha256.Sum256([]byte(got))
+	wantHash := sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) == 1
+}
+
 func isAuthenticated(r *http.Request, config AuthConfig) bool {
 	username, password, ok := r.BasicAuth()
-	if ok && username == config.Username && password == config.Password {
+	if ok && username == config.Username && passwordMatches(password, config.Password) {
 		return true
 	}
 
@@ -70,13 +78,14 @@ func LoginHandler(config AuthConfig, render RenderFunc) http.HandlerFunc {
 			username := r.FormValue("username")
 			password := r.FormValue("password")
 
-			if username == config.Username && password == config.Password {
+			if username == config.Username && passwordMatches(password, config.Password) {
 				http.SetCookie(w, &http.Cookie{
 					Name:     "auth_session",
 					Value:    config.SecretCookie,
 					Path:     "/",
 					HttpOnly: true,
-					Secure:   false,
+					Secure:   r.TLS != nil,
+					SameSite: http.SameSiteStrictMode,
 				})
 				http.Redirect(w, r, "/", http.StatusSeeOther)
 				return
