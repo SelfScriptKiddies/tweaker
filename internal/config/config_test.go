@@ -1,6 +1,7 @@
 package config
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -142,5 +143,30 @@ func TestGenerateWritesHooksSection(t *testing.T) {
 	}
 	if _, err := Load(path); err != nil {
 		t.Fatalf("generated config does not load: %v", err)
+	}
+}
+
+func TestLoadRejectsInvalidHooksBeforePrinting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("hooks:\n  enabled: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	saved := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	_, loadErr := Load(path)
+	w.Close()
+	os.Stdout = saved
+	out, _ := io.ReadAll(r)
+
+	if loadErr == nil || !strings.Contains(loadErr.Error(), "hooks.domain is required") {
+		t.Fatalf("Load() = %v, want hooks.domain is required", loadErr)
+	}
+	if len(out) != 0 {
+		t.Fatalf("Load printed %q for an invalid config", out)
 	}
 }
