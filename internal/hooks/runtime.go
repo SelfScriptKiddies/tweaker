@@ -1,0 +1,117 @@
+package hooks
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+
+	"github.com/SelfScriptKiddies/tweaker/internal/config"
+	"github.com/SelfScriptKiddies/tweaker/internal/webserver"
+	"go.uber.org/zap"
+)
+
+type Runtime struct {
+	Svc     *Service
+	Router  *HostRouter
+	Capture *Capture
+
+	plain      *webserver.Server
+	secure     *webserver.Server
+	reloader   *CertReloader
+	plainStop  chan struct{}
+	secureStop chan struct{}
+	wg         sync.WaitGroup
+	log        *zap.Logger
+	cfg        config.HooksConfig
+
+	shutdownOnce sync.Once
+}
+
+func NewRuntime(cfg config.HooksConfig, log *zap.Logger, svc *Service, management http.Handler) (*Runtime, error) {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	rt := &Runtime{
+		Svc:       svc,
+		Capture:   NewCapture(svc, cfg.MaxBodyBytes, 512),
+		log:       log,
+		cfg:       cfg,
+		plainStop: make(chan struct{}),
+	}
+	rt.Router = &HostRouter{
+		Domain:         cfg.Domain,
+		ManagementHost: cfg.ManagementHost,
+		Management:     management,
+		Capture:        rt.Capture,
+		Lookup:         svc.LookupLease,
+	}
+
+	plain, err := webserver.New(cfg.HTTPAddr, rt.Router)
+	if err != nil {
+		return nil, err
+	}
+	rt.plain = plain
+
+	if cfg.TLSCert != "" {
+		reloader, err := NewCertReloader(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
+			plain.Close()
+			return nil, err
+		}
+		rt.reloader = reloader
+		secure, err := webserver.New(cfg.HTTPSAddr, rt.Router, webserver.WithTLS(rt.reloader.TLSConfig()))
+		if err != nil {
+			plain.Close()
+			return nil, err
+		}
+		rt.secure = secure
+		rt.secureStop = make(chan struct{})
+		rt.Router.SetTLSUp(true)
+	}
+	return rt, nil
+}
+
+func (rt *Runtime) Start() {
+	rt.Svc.SetProto("http", ProtoState{Enabled: true, Addr: rt.plain.Addr().String(), Status: "up"})
+	if rt.secure != nil {
+		rt.Svc.SetProto("https", ProtoState{Enabled: true, Addr: rt.secure.Addr().String(), Status: "up"})
+	}
+	rt.serve(rt.plain, rt.plainStop)
+	if rt.secure != nil {
+		rt.serve(rt.secure, rt.secureStop)
+	}
+}
+
+func (rt *Runtime) serve(srv *webserver.Server, stop <-chan struct{}) {
+	rt.wg.Add(1)
+	go func() {
+		defer rt.wg.Done()
+		if err := srv.Serve(stop); err != nil {
+			if errors.Is(err, webserver.ErrStopTimedOut) {
+				rt.log.Warn("Grace period expired, remaining connections closed")
+			} else {
+				rt.log.Error("Hooks server error", zap.Error(err))
+			}
+		}
+	}()
+}
+
+func (rt *Runtime) ReloadCert() error {
+	if rt.reloader == nil {
+		return nil
+	}
+	return rt.reloader.Reload()
+}
+
+func (rt *Runtime) Shutdown(ctx context.Context) error {
+	rt.shutdownOnce.Do(func() {
+		close(rt.plainStop)
+		if rt.secureStop != nil {
+			close(rt.secureStop)
+		}
+		rt.wg.Wait()
+		rt.Svc.Shutdown(ctx)
+	})
+	return nil
+}

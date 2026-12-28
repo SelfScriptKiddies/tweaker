@@ -1,0 +1,160 @@
+package hooks
+
+import (
+	"context"
+	"crypto/tls"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/SelfScriptKiddies/tweaker/internal/testutil"
+	"go.uber.org/zap"
+)
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+func TestRuntimeRoutesByHost(t *testing.T) {
+	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
+	cfg.TLSCert, cfg.TLSKey = "", ""
+	cfg.HTTPAddr, cfg.HTTPSAddr = freePort(t), ""
+	svc := NewService(cfg, zap.NewNop())
+	rt, err := NewRuntime(cfg, zap.NewNop(), svc,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("mgmt")) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Start()
+	plainAddr := rt.plain.Addr().String()
+
+	get := func(host string) *http.Response {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+plainAddr+"/api/files?path=/", nil)
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+
+	if resp := get("tweaker.hooks.example.com"); resp.StatusCode != 200 {
+		t.Fatalf("management = %d, want 200", resp.StatusCode)
+	}
+	leases, _ := svc.Store().ListLeases()
+	label := leases[0].Label
+	if resp := get(label + ".hooks.example.com"); resp.StatusCode != 200 {
+		t.Fatalf("capture = %d, want 200", resp.StatusCode)
+	}
+	if resp := get("ghost.hooks.example.com"); resp.StatusCode != 404 {
+		t.Fatalf("unknown lease = %d, want 404", resp.StatusCode)
+	}
+	if resp := get("tweaker.hooks.example.com.evil.com"); resp.StatusCode != 404 {
+		t.Fatalf("foreign host = %d, want 404", resp.StatusCode)
+	}
+	if resp := get(plainAddr); resp.StatusCode != 404 {
+		t.Fatalf("access by address = %d, want 404", resp.StatusCode)
+	}
+	if n, _, _ := svc.Store().Usage(); n != 1 {
+		t.Fatalf("events = %d, want only the captured request", n)
+	}
+	if st := svc.Proto("http"); st.Status != "up" || !st.Enabled || st.Addr != plainAddr {
+		t.Fatalf("http protocol = %+v", st)
+	}
+	if st := svc.Proto("https"); st.Status != "down" || st.Enabled {
+		t.Fatalf("https protocol = %+v", st)
+	}
+
+	if err := rt.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := net.Dial("tcp", plainAddr); err == nil {
+		c.Close()
+		t.Fatal("plain port still open after shutdown")
+	}
+	svc.Shutdown(context.Background())
+}
+
+func TestRuntimeTLS(t *testing.T) {
+	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
+	certPath, keyPath := testutil.WriteSelfSignedCert(t, t.TempDir(), "*.hooks.example.com")
+	cfg.TLSCert, cfg.TLSKey = certPath, keyPath
+	cfg.HTTPAddr, cfg.HTTPSAddr = freePort(t), freePort(t)
+	svc := NewService(cfg, zap.NewNop())
+	rt, err := NewRuntime(cfg, zap.NewNop(), svc,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("mgmt")) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Start()
+
+	req, _ := http.NewRequest(http.MethodGet, "http://"+rt.plain.Addr().String()+"/x?q=1", nil)
+	req.Host = "tweaker.hooks.example.com"
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	plain, err := noRedirect.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain.Body.Close()
+	if plain.StatusCode != http.StatusMovedPermanently || plain.Header.Get("Location") != "https://tweaker.hooks.example.com/x?q=1" {
+		t.Fatalf("plain management = %d %q", plain.StatusCode, plain.Header.Get("Location"))
+	}
+	if st := svc.Proto("https"); st.Status != "up" || st.Addr != rt.secure.Addr().String() {
+		t.Fatalf("https protocol = %+v", st)
+	}
+	if err := rt.ReloadCert(); err != nil {
+		t.Fatalf("ReloadCert = %v", err)
+	}
+
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	req, _ = http.NewRequest(http.MethodGet, "https://"+rt.secure.Addr().String()+"/", nil)
+	req.Host = "tweaker.hooks.example.com"
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "mgmt" {
+		t.Fatalf("tls management = %d %q", resp.StatusCode, body)
+	}
+	leases, _ := svc.Store().ListLeases()
+	req, _ = http.NewRequest(http.MethodPost, "http://"+rt.plain.Addr().String()+"/login", strings.NewReader("a=b"))
+	req.Host = leases[0].Label + ".hooks.example.com"
+	captured, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured.Body.Close()
+	if captured.StatusCode != 200 {
+		t.Fatalf("plain capture = %d, want 200 with no redirect", captured.StatusCode)
+	}
+
+	if err := rt.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc.Shutdown(context.Background())
+}
+
+func TestRuntimeBindErrorClosesListeners(t *testing.T) {
+	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
+	taken := freePort(t)
+	l, _ := net.Listen("tcp", taken)
+	defer l.Close()
+	cfg.HTTPAddr = taken
+	svc := NewService(cfg, zap.NewNop())
+	defer svc.Shutdown(context.Background())
+	if _, err := NewRuntime(cfg, zap.NewNop(), svc, http.NotFoundHandler()); err == nil {
+		t.Fatal("a taken http address was accepted")
+	}
+}
