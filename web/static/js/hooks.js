@@ -574,6 +574,17 @@ function prependRows(fresh) {
   if (wrap && scrollTop > 0) {
     wrap.scrollTop = scrollTop + (body.offsetHeight - before);
   }
+  while (body.children.length > INBOX_ROW_CAP) {
+    body.removeChild(body.lastElementChild);
+  }
+  const empty = document.getElementById("inbox-empty");
+  if (empty) {
+    empty.className = "hooks-empty";
+    empty.textContent = "No requests yet.";
+    empty.classList.toggle("hidden", body.children.length > 0);
+  }
+  const older = document.getElementById("inbox-older");
+  if (older) older.classList.toggle("hidden", !hooksState.hasMore);
 }
 
 async function pollInbox() {
