@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SelfScriptKiddies/tweaker/internal/testutil"
+	bolt "go.etcd.io/bbolt"
 	"go.uber.org/zap"
 )
 
@@ -75,7 +77,7 @@ func TestRuntimeRoutesByHost(t *testing.T) {
 		t.Fatalf("https protocol = %+v", st)
 	}
 
-	if err := rt.Shutdown(context.Background()); err != nil {
+	if err := rt.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := net.Dial("tcp", plainAddr); err == nil {
@@ -140,7 +142,7 @@ func TestRuntimeTLS(t *testing.T) {
 		t.Fatalf("plain capture = %d, want 200 with no redirect", captured.StatusCode)
 	}
 
-	if err := rt.Shutdown(context.Background()); err != nil {
+	if err := rt.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
 	svc.Shutdown(context.Background())
@@ -156,5 +158,56 @@ func TestRuntimeBindErrorClosesListeners(t *testing.T) {
 	defer svc.Shutdown(context.Background())
 	if _, err := NewRuntime(cfg, zap.NewNop(), svc, http.NotFoundHandler()); err == nil {
 		t.Fatal("a taken http address was accepted")
+	}
+}
+
+func TestRuntimeShutdownDrainsQueuedEvents(t *testing.T) {
+	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
+	cfg.TLSCert, cfg.TLSKey = "", ""
+	cfg.HTTPAddr, cfg.HTTPSAddr = freePort(t), ""
+	svc := NewService(cfg, zap.NewNop())
+	rt, err := NewRuntime(cfg, zap.NewNop(), svc, http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Start()
+
+	hold := make(chan struct{})
+	locked := make(chan struct{})
+	go func() {
+		svc.Store().db.Update(func(*bolt.Tx) error {
+			close(locked)
+			<-hold
+			return nil
+		})
+	}()
+	<-locked
+	for i := 0; i < 3; i++ {
+		if !svc.RecordAsync(httpEvent("demo"), nil) {
+			t.Fatal("RecordAsync dropped while the store was held")
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- rt.Shutdown() }()
+	time.Sleep(50 * time.Millisecond)
+	close(hold)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Shutdown = %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Shutdown did not return")
+	}
+
+	s2, err := OpenStore(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if n, _, _ := s2.Usage(); n != 3 {
+		t.Fatalf("events after shutdown = %d, want the 3 queued events committed", n)
 	}
 }

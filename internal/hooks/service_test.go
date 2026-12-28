@@ -10,6 +10,7 @@ import (
 
 	"github.com/SelfScriptKiddies/tweaker/internal/config"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func testHooksConfig(dbPath string) config.HooksConfig {
@@ -167,5 +168,20 @@ func TestServiceSeedsProtocols(t *testing.T) {
 	svc.SetProto("dns", ProtoState{Enabled: true, Addr: ":53", Status: "failed", Error: "boom"})
 	if got := svc.Proto("dns"); got.Status != "failed" || got.Error != "boom" {
 		t.Fatalf("Proto(dns) = %+v", got)
+	}
+}
+
+func TestServiceLogsStoreFailure(t *testing.T) {
+	core, logs := observer.New(zap.ErrorLevel)
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(testHooksConfig(filepath.Join(blocker, "hooks.db")), zap.New(core))
+	defer svc.Shutdown(context.Background())
+
+	if n := logs.FilterMessage("hooks event store unavailable").Len(); n != 1 {
+		t.Fatalf("store failure logged %d times, want once", n)
 	}
 }

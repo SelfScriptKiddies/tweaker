@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/SelfScriptKiddies/tweaker/internal/config"
 	"github.com/SelfScriptKiddies/tweaker/internal/webserver"
@@ -77,6 +78,11 @@ func (rt *Runtime) Start() {
 	if rt.secure != nil {
 		rt.Svc.SetProto("https", ProtoState{Enabled: true, Addr: rt.secure.Addr().String(), Status: "up"})
 	}
+	fields := []zap.Field{zap.String("http", rt.plain.Addr().String())}
+	if rt.secure != nil {
+		fields = append(fields, zap.String("https", rt.secure.Addr().String()))
+	}
+	rt.log.Info("Hooks runtime started", fields...)
 	rt.serve(rt.plain, rt.plainStop)
 	if rt.secure != nil {
 		rt.serve(rt.secure, rt.secureStop)
@@ -104,13 +110,15 @@ func (rt *Runtime) ReloadCert() error {
 	return rt.reloader.Reload()
 }
 
-func (rt *Runtime) Shutdown(ctx context.Context) error {
+func (rt *Runtime) Shutdown() error {
 	rt.shutdownOnce.Do(func() {
 		close(rt.plainStop)
 		if rt.secureStop != nil {
 			close(rt.secureStop)
 		}
 		rt.wg.Wait()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 		rt.Svc.Shutdown(ctx)
 	})
 	return nil

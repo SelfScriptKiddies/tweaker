@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"os/signal"
 	"sync/atomic"
 	"syscall"
-	"time"
 
 	"github.com/SelfScriptKiddies/tweaker/internal/config"
 	"github.com/SelfScriptKiddies/tweaker/internal/handler"
@@ -129,7 +127,11 @@ func main() {
 
 	stop := make(chan struct{})
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+	if svc != nil {
+		signal.Notify(signals, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+	} else {
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	}
 	var rt atomic.Pointer[hooks.Runtime]
 	go func() {
 		for sig := range signals {
@@ -166,11 +168,10 @@ func main() {
 		log.Info("Hooks started",
 			zap.String("management", scheme+"://"+cfg.Hooks.ManagementHost),
 			zap.String("domain", cfg.Hooks.Domain),
+			zap.Error(svc.StoreErr()),
 			shellPort)
 		<-stop
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := r.Shutdown(ctx); err != nil {
+		if err := r.Shutdown(); err != nil {
 			log.Error("Hooks shutdown", zap.Error(err))
 		}
 	} else {

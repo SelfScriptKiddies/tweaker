@@ -43,17 +43,17 @@ func NewService(cfg config.HooksConfig, log *zap.Logger) *Service {
 	}
 	s := &Service{cfg: cfg, log: log, protos: seedProtocols(cfg)}
 	if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0700); err != nil {
-		s.storeErr = err
+		s.setStoreErr(err)
 		return s
 	}
 	store, err := OpenStore(cfg.DBPath)
 	if err != nil {
-		s.storeErr = err
+		s.setStoreErr(err)
 		return s
 	}
 	if _, err := store.EnsureLeases(time.Now().UTC()); err != nil {
 		store.Close()
-		s.storeErr = err
+		s.setStoreErr(err)
 		return s
 	}
 	s.store = store
@@ -64,6 +64,11 @@ func NewService(cfg config.HooksConfig, log *zap.Logger) *Service {
 	s.loopDone = make(chan struct{})
 	go s.purgeLoop()
 	return s
+}
+
+func (s *Service) setStoreErr(err error) {
+	s.storeErr = err
+	s.log.Error("hooks event store unavailable", zap.Error(err))
 }
 
 func (s *Service) Config() config.HooksConfig {
