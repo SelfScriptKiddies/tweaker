@@ -1,11 +1,14 @@
 package webserver
 
 import (
+	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/SelfScriptKiddies/tweaker/internal/testutil"
 )
 
 func TestServeStopsWhenStopClosed(t *testing.T) {
@@ -160,4 +163,38 @@ func TestServeClosesConnectionsWhenGraceExpires(t *testing.T) {
 		t.Fatal("the in-flight connection stayed open after Serve returned")
 	}
 	close(block)
+}
+
+func TestServeTLS(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := testutil.WriteSelfSignedCert(t, dir, "localhost")
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("secure")) }),
+		WithTLS(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(make(chan struct{})) }()
+
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	resp, err := client.Get("https://" + s.Addr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "secure" {
+		t.Fatalf("response = %d %q", resp.StatusCode, body)
+	}
+	s.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return after the listener closed")
+	}
 }

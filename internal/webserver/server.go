@@ -2,6 +2,7 @@ package webserver
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -16,12 +17,20 @@ type Server struct {
 	grace time.Duration
 }
 
-func New(addr string, h http.Handler) (*Server, error) {
+type Option func(*Server)
+
+func WithTLS(cfg *tls.Config) Option {
+	return func(s *Server) {
+		s.srv.TLSConfig = cfg
+	}
+}
+
+func New(addr string, h http.Handler, opts ...Option) (*Server, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{
+	s := &Server{
 		ln:    ln,
 		grace: 10 * time.Second,
 		srv: &http.Server{
@@ -30,7 +39,11 @@ func New(addr string, h http.Handler) (*Server, error) {
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    64 * 1024,
 		},
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s, nil
 }
 
 func (s *Server) Addr() net.Addr {
@@ -40,6 +53,10 @@ func (s *Server) Addr() net.Addr {
 func (s *Server) Serve(stop <-chan struct{}) error {
 	errCh := make(chan error, 1)
 	go func() {
+		if s.srv.TLSConfig != nil {
+			errCh <- s.srv.ServeTLS(s.ln, "", "")
+			return
+		}
 		errCh <- s.srv.Serve(s.ln)
 	}()
 
