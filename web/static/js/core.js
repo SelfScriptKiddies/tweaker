@@ -67,6 +67,7 @@ tShells.onclick = () => {
 tHooks.onclick = () => {
   switchTab(tHooks, hooksPanel);
   initHooks();
+  if (typeof refreshStatus === "function") refreshStatus();
   startInboxPolling();
 };
 tSettings.onclick = () => {

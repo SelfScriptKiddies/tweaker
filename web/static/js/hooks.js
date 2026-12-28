@@ -15,17 +15,20 @@ const hooksState = {
   oldestId: 0,
   hasMore: false,
   selectedEventId: null,
+  removalNoted: false,
 };
 
 const HOOKS_DISABLED_MSG = "Webhooks are disabled. Set hooks.domain in the config to turn them on.";
 const HOOKS_LOADING_MSG = "Loading...";
 const HOOKS_STATUS_FAILED_MSG = "Could not load the hooks status. Open the tab again to retry.";
+const INBOX_ROW_CAP = 1000;
 
 let hooksPending = false;
 let hooksLeasesFailed = false;
 let leaseHeaderSeq = 0;
 let inboxLoads = 0;
 let inboxPollRunning = false;
+let inboxTicks = 0;
 
 let responseSeq = 0;
 let responseLeaseView = null;
@@ -60,7 +63,7 @@ const CONTENT_TYPE_PRESETS = [
 
 async function api(method, path, body) {
   try {
-    const opts = { method: method, headers: {} };
+    const opts = { method: method, headers: {}, signal: AbortSignal.timeout(15000) };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
@@ -282,6 +285,13 @@ function selectHooksTab(name) {
   }
 }
 
+async function refreshStatus() {
+  const res = await api("GET", "/api/hooks/status");
+  if (!res.ok || !res.data) return;
+  hooksState.status = res.data;
+  renderStatusLine();
+}
+
 async function initHooks() {
   if (hooksState.loaded || hooksPending) return;
   hooksPending = true;
@@ -291,16 +301,15 @@ async function initHooks() {
   disabled.textContent = HOOKS_LOADING_MSG;
   disabled.classList.remove("hidden");
 
-  const res = await api("GET", "/api/hooks/status");
+  await refreshStatus();
   hooksPending = false;
 
-  if (!res.ok || !res.data) {
+  if (!hooksState.status) {
     disabled.textContent = HOOKS_STATUS_FAILED_MSG;
     disabled.classList.remove("hidden");
     app.classList.add("hidden");
     return;
   }
-  hooksState.status = res.data;
   hooksState.loaded = true;
 
   if (!hooksState.status.enabled) {
@@ -318,7 +327,6 @@ async function initHooks() {
   }
 
   await loadLeases();
-  renderStatusLine();
   selectLease(hooksState.selected);
 }
 
@@ -397,6 +405,8 @@ function renderEventRow(ev) {
   const tr = document.createElement("tr");
   tr.className = "event-row" + (hooksState.selectedEventId === ev.id ? " active" : "");
   tr.dataset.id = String(ev.id);
+  tr.tabIndex = 0;
+  if (hooksState.selectedEventId === ev.id) tr.setAttribute("aria-current", "true");
 
   const timeTd = document.createElement("td");
   timeTd.textContent = formatUTC(ev.time);
@@ -425,6 +435,12 @@ function renderEventRow(ev) {
   tr.appendChild(leaseTd);
 
   tr.addEventListener("click", () => openEvent(ev.id));
+  tr.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openEvent(ev.id);
+    }
+  });
   return tr;
 }
 
@@ -436,7 +452,11 @@ function renderInbox() {
     body.appendChild(renderEventRow(ev));
   }
   const empty = document.getElementById("inbox-empty");
-  if (empty) empty.classList.toggle("hidden", hooksState.events.length > 0);
+  if (empty) {
+    empty.className = "hooks-empty";
+    empty.textContent = "No requests yet.";
+    empty.classList.toggle("hidden", hooksState.events.length > 0);
+  }
   const older = document.getElementById("inbox-older");
   if (older) older.classList.toggle("hidden", !hooksState.hasMore);
 }
@@ -451,6 +471,22 @@ function showDetailMessage(text) {
   el.appendChild(div);
 }
 
+function setInboxNotice(text) {
+  const notice = document.getElementById("inbox-notice");
+  if (!notice) return;
+  const display = text || (hooksState.removalNoted ? "Some older events were removed." : "");
+  notice.textContent = display;
+  notice.classList.toggle("hidden", !display);
+}
+
+function showInboxLoadError() {
+  const empty = document.getElementById("inbox-empty");
+  if (!empty) return;
+  empty.className = "hooks-empty error";
+  empty.textContent = "Could not load events.";
+  empty.classList.remove("hidden");
+}
+
 async function loadInbox() {
   const seq = ++hooksState.seq;
   hooksState.events = [];
@@ -458,8 +494,8 @@ async function loadInbox() {
   hooksState.oldestId = 0;
   hooksState.hasMore = false;
   hooksState.selectedEventId = null;
-  const notice = document.getElementById("inbox-notice");
-  if (notice) notice.classList.add("hidden");
+  hooksState.removalNoted = false;
+  setInboxNotice("");
   renderInbox();
   showDetailMessage("Select an event.");
 
@@ -468,7 +504,7 @@ async function loadInbox() {
     const res = await api("GET", inboxParams({ limit: 100 }));
     if (seq !== hooksState.seq) return;
     if (!res.ok || !res.data || !Array.isArray(res.data.events)) {
-      renderInbox();
+      showInboxLoadError();
       return;
     }
     hooksState.events = res.data.events;
@@ -484,18 +520,38 @@ async function loadInbox() {
 }
 
 function prependEvents(page) {
-  if (!page.length) return false;
+  if (!page.length) return [];
   const known = new Set(hooksState.events.map((e) => e.id));
   const fresh = page.filter((e) => !known.has(e.id));
-  if (!fresh.length) return false;
+  if (!fresh.length) return [];
   hooksState.events = fresh.concat(hooksState.events);
+  if (hooksState.events.length > INBOX_ROW_CAP) {
+    hooksState.events = hooksState.events.slice(0, INBOX_ROW_CAP);
+    hooksState.oldestId = hooksState.events[hooksState.events.length - 1].id;
+    hooksState.hasMore = true;
+  }
   if (!hooksState.newestId || fresh[0].id > hooksState.newestId) {
     hooksState.newestId = fresh[0].id;
   }
   if (!hooksState.oldestId) {
     hooksState.oldestId = hooksState.events[hooksState.events.length - 1].id;
   }
-  return true;
+  return fresh;
+}
+
+function prependRows(fresh) {
+  const body = document.getElementById("inbox-body");
+  if (!body) return;
+  const wrap = document.querySelector(".inbox-list-wrap");
+  const scrollTop = wrap ? wrap.scrollTop : 0;
+  const before = body.offsetHeight;
+  // insertBefore reverses order, so walk oldest first to keep newest at the top.
+  for (let i = fresh.length - 1; i >= 0; i--) {
+    body.insertBefore(renderEventRow(fresh[i]), body.firstChild);
+  }
+  if (wrap && scrollTop > 0) {
+    wrap.scrollTop = scrollTop + (body.offsetHeight - before);
+  }
 }
 
 async function pollInbox() {
@@ -508,31 +564,48 @@ async function pollInbox() {
   const seq = hooksState.seq;
   try {
     let after = hooksState.newestId;
-    let changed = false;
+    let fresh = [];
     while (true) {
       const res = await api("GET", inboxParams({ after: after, limit: 500 }));
       if (seq !== hooksState.seq) return;
-      if (!res.ok || !res.data || !Array.isArray(res.data.events)) return;
+      if (!res.ok || !res.data || !Array.isArray(res.data.events)) {
+        setInboxNotice("Could not refresh. Retrying.");
+        return;
+      }
       const page = res.data.events.slice().sort((a, b) => b.id - a.id);
       if (!page.length) break;
       const newest = page[0].id;
-      if (prependEvents(page)) changed = true;
+      const added = prependEvents(page);
+      if (added.length) fresh = added.concat(fresh);
+      if (hooksState.events.length >= INBOX_ROW_CAP) break;
       if (!res.data.has_more || newest <= after) break;
       after = newest;
     }
-    if (changed) renderInbox();
+    if (fresh.length) prependRows(fresh);
     if (seq !== hooksState.seq) return;
-    const notice = document.getElementById("inbox-notice");
-    if (!hooksState.oldestId || !notice || !notice.classList.contains("hidden")) return;
-    const check = await api("GET", "/api/hooks/events/" + encodeURIComponent(hooksState.oldestId));
+    setInboxNotice("");
+    if (!hooksState.oldestId) return;
+    const check = await api("HEAD", "/api/hooks/events/" + encodeURIComponent(hooksState.oldestId));
     if (seq !== hooksState.seq) return;
     if (check.status === 404) {
-      notice.classList.remove("hidden");
+      const purgedId = hooksState.oldestId;
+      hooksState.events = hooksState.events.filter((e) => e.id !== purgedId);
+      const rows = document.querySelectorAll("#inbox-body .event-row");
+      for (const row of rows) {
+        if (row.dataset.id === String(purgedId)) {
+          row.parentNode.removeChild(row);
+          break;
+        }
+      }
       const last = hooksState.events[hooksState.events.length - 1];
       hooksState.oldestId = last ? last.id : 0;
+      hooksState.removalNoted = true;
+      setInboxNotice("");
     }
   } finally {
     inboxPollRunning = false;
+    inboxTicks++;
+    if (inboxTicks % 15 === 0) refreshStatus();
   }
 }
 
@@ -544,15 +617,24 @@ async function loadOlder() {
   try {
     const res = await api("GET", inboxParams({ before: before, limit: 100 }));
     if (seq !== hooksState.seq) return;
-    if (!res.ok || !res.data || !Array.isArray(res.data.events)) return;
+    if (!res.ok || !res.data || !Array.isArray(res.data.events)) {
+      showInboxLoadError();
+      return;
+    }
     const page = res.data.events.slice().sort((a, b) => b.id - a.id);
     const known = new Set(hooksState.events.map((e) => e.id));
     const fresh = page.filter((e) => !known.has(e.id));
     hooksState.events = hooksState.events.concat(fresh);
-    if (fresh.length) {
-      hooksState.oldestId = fresh[fresh.length - 1].id;
+    if (hooksState.events.length > INBOX_ROW_CAP) {
+      hooksState.events = hooksState.events.slice(0, INBOX_ROW_CAP);
+      hooksState.oldestId = hooksState.events[hooksState.events.length - 1].id;
+      hooksState.hasMore = true;
+    } else {
+      if (fresh.length) {
+        hooksState.oldestId = fresh[fresh.length - 1].id;
+      }
+      hooksState.hasMore = !!res.data.has_more;
     }
-    hooksState.hasMore = !!res.data.has_more;
     renderInbox();
   } finally {
     inboxLoads--;
@@ -562,7 +644,10 @@ async function loadOlder() {
 async function openEvent(id) {
   hooksState.selectedEventId = id;
   document.querySelectorAll("#inbox-body .event-row").forEach((row) => {
-    row.classList.toggle("active", row.dataset.id === String(id));
+    const active = row.dataset.id === String(id);
+    row.classList.toggle("active", active);
+    if (active) row.setAttribute("aria-current", "true");
+    else row.removeAttribute("aria-current");
   });
   showDetailMessage("Loading...");
   const res = await api("GET", "/api/hooks/events/" + encodeURIComponent(id));
@@ -713,8 +798,28 @@ function renderEventDetail(detail) {
     rawBtn.type = "button";
     rawBtn.className = "file-share-button";
     rawBtn.textContent = "Download raw";
-    rawBtn.addEventListener("click", () => {
-      window.location.href = "/api/hooks/events/" + encodeURIComponent(detail.id) + "/raw";
+    rawBtn.addEventListener("click", async () => {
+      const url = "/api/hooks/events/" + encodeURIComponent(detail.id) + "/raw";
+      let res;
+      try {
+        res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      } catch (_) {
+        showDetailMessage("Could not download the event.");
+        return;
+      }
+      if (!res.ok) {
+        showDetailMessage("Could not download the event.");
+        return;
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = "event-" + detail.id + (proto === "smtp" ? ".eml" : ".body");
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 0);
     });
     actions.appendChild(rawBtn);
   }
@@ -745,6 +850,7 @@ function renderEventDetail(detail) {
   });
   actions.appendChild(deleteBtn);
   el.appendChild(actions);
+  el.focus();
 }
 
 async function clearLeaseEvents() {
