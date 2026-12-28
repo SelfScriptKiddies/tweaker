@@ -37,6 +37,8 @@ let responseRouteFields = null;
 let responseRoutePathInput = null;
 let responseRoutesArea = null;
 let responseMessageEl = null;
+let responseSaveButton = null;
+let responseSaving = false;
 let formFieldSeq = 0;
 
 const CONTENT_TYPE_PRESETS = [
@@ -1093,9 +1095,11 @@ function responseFields(prefix, initialResponse) {
       if (name === "" && value === "") continue;
       headers.push({ name: name, value: value });
     }
+    const statusText = statusInput.value.trim();
+    const delayText = delayInput.value.trim();
     return {
-      status: Number(statusInput.value),
-      delay_ms: Number(delayInput.value),
+      status: statusText === "" ? NaN : Number(statusText),
+      delay_ms: delayText === "" ? NaN : Number(delayText),
       headers: headers,
       body: bodyInput.value,
     };
@@ -1109,22 +1113,24 @@ async function renderResponseTab() {
   if (!panel) return;
   const seq = ++responseSeq;
   const label = hooksState.selected;
+  responseLeaseView = null;
+  responseCorsInput = null;
+  responseDefaultFields = null;
+  responseRoutes = [];
+  responseOpenRoute = -1;
+  responseRouteFields = null;
+  responseRoutePathInput = null;
+  responseRoutesArea = null;
+  responseMessageEl = null;
+  responseSaveButton = null;
+  panel.textContent = "";
   if (label === "all") {
-    responseLeaseView = null;
-    responseDefaultFields = null;
-    responseRoutes = [];
-    responseOpenRoute = -1;
-    responseRouteFields = null;
-    responseRoutePathInput = null;
-    responseMessageEl = null;
     panel.textContent = "Select a lease.";
     return;
   }
   const res = await api("GET", "/api/hooks/leases/" + encodeURIComponent(label));
   if (seq !== responseSeq || hooksState.selected !== label) return;
   if (!res.ok || !res.data) {
-    responseLeaseView = null;
-    panel.textContent = "";
     const err = document.createElement("div");
     err.className = "hooks-empty";
     err.textContent = "Could not load the lease.";
@@ -1196,7 +1202,9 @@ function renderResponseView(view) {
   saveButton.type = "button";
   saveButton.className = "file-share-button";
   saveButton.textContent = "Save";
+  saveButton.disabled = responseSaving;
   saveButton.addEventListener("click", saveLeaseConfig);
+  responseSaveButton = saveButton;
   actions.appendChild(saveButton);
   panel.appendChild(actions);
 }
@@ -1334,9 +1342,10 @@ function openRouteForErrors(fields) {
 }
 
 async function saveLeaseConfig() {
+  if (responseSaving) return;
   if (!responseLeaseView || !responseDefaultFields) return;
+  const view = responseLeaseView;
   const label = hooksState.selected;
-  const seq = ++responseSeq;
   clearFieldErrors();
   setResponseMessage("", false);
   flushRouteEditor();
@@ -1365,30 +1374,37 @@ async function saveLeaseConfig() {
   }
 
   const body = {
-    revision: responseLeaseView.revision,
+    revision: view.revision,
     cors: responseCorsInput ? responseCorsInput.checked : false,
     default: defaultResponse,
     routes: routes,
-    txt: Array.isArray(responseLeaseView.txt) ? responseLeaseView.txt.slice() : [],
+    txt: Array.isArray(view.txt) ? view.txt.slice() : [],
   };
-  const res = await api("PUT", "/api/hooks/leases/" + encodeURIComponent(label), body);
-  if (seq !== responseSeq || hooksState.selected !== label) return;
-  if (res.status === 409) {
-    setResponseMessage("This lease changed elsewhere. Reload the page.", true);
-    return;
-  }
-  if (res.status === 422 && res.data && Array.isArray(res.data.fields)) {
-    openRouteForErrors(res.data.fields);
-    showFieldErrors(res.data.fields);
-    return;
-  }
-  if (!res.ok) {
-    const message = res.data && res.data.error ? res.data.error : "Could not save the lease.";
-    setResponseMessage(message, true);
-    return;
-  }
-  if (res.data) {
-    renderResponseView(res.data);
+  responseSaving = true;
+  if (responseSaveButton) responseSaveButton.disabled = true;
+  try {
+    const res = await api("PUT", "/api/hooks/leases/" + encodeURIComponent(label), body);
+    if (hooksState.selected !== label) return;
+    if (res.status === 409) {
+      setResponseMessage("This lease changed elsewhere. Reload the page.", true);
+      return;
+    }
+    if (res.status === 422 && res.data && Array.isArray(res.data.fields)) {
+      openRouteForErrors(res.data.fields);
+      showFieldErrors(res.data.fields);
+      return;
+    }
+    if (!res.ok) {
+      const message = res.data && res.data.error ? res.data.error : "Could not save the lease.";
+      setResponseMessage(message, true);
+      return;
+    }
+    if (res.data) {
+      renderResponseView(res.data);
+    }
+  } finally {
+    responseSaving = false;
+    if (responseSaveButton) responseSaveButton.disabled = false;
   }
 }
 
