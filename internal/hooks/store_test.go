@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func openTestStore(t *testing.T, path string) *Store {
@@ -221,9 +223,18 @@ func TestStorePersistsAcrossReopen(t *testing.T) {
 	if _, body, err := s2.GetEvent(first.ID); err != nil || string(body) != "body" {
 		t.Fatalf("event lost: %q, %v", body, err)
 	}
+	if got := ids(mustList(t, s2, EventQuery{Lease: "demo"})); !reflect.DeepEqual(got, []uint64{first.ID}) {
+		t.Fatalf("lease events after reopen = %v, want only %d", got, first.ID)
+	}
+	if leaseIndexEntries(t, s2) != 1 {
+		t.Fatalf("index entries after reopen = %d, want 1", leaseIndexEntries(t, s2))
+	}
 	next, _ := s2.AddEvent(httpEvent("demo"), nil)
 	if next.ID != first.ID+1 {
 		t.Fatalf("next id = %d, want %d", next.ID, first.ID+1)
+	}
+	if leaseIndexEntries(t, s2) != 2 {
+		t.Fatalf("index entries after second event = %d, want 2", leaseIndexEntries(t, s2))
 	}
 }
 
@@ -287,5 +298,94 @@ func TestStorePurgeSpansBatches(t *testing.T) {
 	}
 	if _, after, _ := s.Usage(); after > total/2 {
 		t.Fatalf("bytes after the byte purge = %d, cap %d", after, total/2)
+	}
+}
+
+func leaseIndexEntries(t *testing.T, s *Store) int {
+	t.Helper()
+	n := 0
+	if err := s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket([]byte("lease_events")).Cursor()
+		for k, _ := c.First(); k != nil; k, _ = c.Next() {
+			n++
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestStoreLeaseIndexPaging(t *testing.T) {
+	s := testStore(t)
+	s.CreateLease("loud", time.Now())
+	s.CreateLease("quiet", time.Now())
+	for i := 0; i < 30; i++ {
+		s.AddEvent(httpEvent("loud"), nil)
+	}
+	var quiet []uint64
+	for i := 0; i < 4; i++ {
+		e, err := s.AddEvent(Event{Lease: "quiet", Proto: ProtoDNS, DNS: &DNSEvent{}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quiet = append(quiet, e.ID)
+	}
+	var last uint64
+	for i := 0; i < 5; i++ {
+		e, _ := s.AddEvent(httpEvent("loud"), nil)
+		last = e.ID
+	}
+
+	equals := func(name string, q EventQuery, want []uint64) {
+		t.Helper()
+		if got := ids(mustList(t, s, q)); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: ids = %v, want %v", name, got, want)
+		}
+	}
+	equals("lease page", EventQuery{Lease: "quiet"}, []uint64{quiet[3], quiet[2], quiet[1], quiet[0]})
+	equals("lease page limited", EventQuery{Lease: "quiet", Limit: 2}, []uint64{quiet[3], quiet[2]})
+	equals("lease before", EventQuery{Lease: "quiet", Before: quiet[2]}, []uint64{quiet[1], quiet[0]})
+	equals("lease after", EventQuery{Lease: "quiet", After: quiet[0]}, []uint64{quiet[1], quiet[2], quiet[3]})
+	equals("lease after limited", EventQuery{Lease: "quiet", After: quiet[0], Limit: 2}, []uint64{quiet[1], quiet[2]})
+	equals("lease with proto", EventQuery{Lease: "quiet", Proto: ProtoDNS, Limit: 1}, []uint64{quiet[3]})
+	equals("unfiltered page", EventQuery{Limit: 3}, []uint64{last, last - 1, last - 2})
+	if leaseIndexEntries(t, s) != 39 {
+		t.Fatalf("index entries = %d, want 39", leaseIndexEntries(t, s))
+	}
+}
+
+func TestStoreClearAndDeleteThroughTheIndex(t *testing.T) {
+	s := testStore(t)
+	s.CreateLease("a", time.Now())
+	s.CreateLease("b", time.Now())
+	for i := 0; i < 1201; i++ {
+		s.AddEvent(httpEvent("a"), []byte("x"))
+	}
+	kept, _ := s.AddEvent(httpEvent("b"), []byte("y"))
+
+	cleared, err := s.ClearEvents("a")
+	if err != nil || cleared != 1201 {
+		t.Fatalf("ClearEvents = %d, %v, want 1201", cleared, err)
+	}
+	if got := ids(mustList(t, s, EventQuery{})); !reflect.DeepEqual(got, []uint64{kept.ID}) {
+		t.Fatalf("events after clear = %v, want only %d", got, kept.ID)
+	}
+	if leaseIndexEntries(t, s) != 1 {
+		t.Fatalf("index entries after clear = %d, want 1", leaseIndexEntries(t, s))
+	}
+
+	s.AddEvent(httpEvent("b"), []byte("z"))
+	if err := s.DeleteLease("b"); err != nil {
+		t.Fatal(err)
+	}
+	if n, bytes, _ := s.Usage(); n != 0 || bytes != 0 {
+		t.Fatalf("usage after delete = %d events, %d bytes, want 0 and 0", n, bytes)
+	}
+	if leaseIndexEntries(t, s) != 0 {
+		t.Fatalf("index entries after delete = %d, want 0", leaseIndexEntries(t, s))
+	}
+	if _, _, err := s.GetEvent(kept.ID); err != ErrNotFound {
+		t.Fatalf("event after lease delete: %v, want ErrNotFound", err)
 	}
 }

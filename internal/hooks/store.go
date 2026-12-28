@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"math"
@@ -11,14 +12,15 @@ import (
 )
 
 var (
-	bucketLeases = []byte("leases")
-	bucketZone   = []byte("zone")
-	bucketEvents = []byte("events")
-	bucketBodies = []byte("bodies")
-	bucketMeta   = []byte("meta")
-	zoneKey      = []byte("zone")
-	metaNextID   = []byte("next_id")
-	metaBytes    = []byte("bytes")
+	bucketLeases      = []byte("leases")
+	bucketZone        = []byte("zone")
+	bucketEvents      = []byte("events")
+	bucketBodies      = []byte("bodies")
+	bucketMeta        = []byte("meta")
+	bucketLeaseEvents = []byte("lease_events")
+	zoneKey           = []byte("zone")
+	metaNextID        = []byte("next_id")
+	metaBytes         = []byte("bytes")
 )
 
 const purgeBatch = 500
@@ -43,7 +45,7 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{bucketLeases, bucketZone, bucketEvents, bucketBodies, bucketMeta} {
+		for _, name := range [][]byte{bucketLeases, bucketZone, bucketEvents, bucketBodies, bucketMeta, bucketLeaseEvents} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
 			}
@@ -153,26 +155,19 @@ func (s *Store) SaveLease(l Lease) (Lease, error) {
 }
 
 func (s *Store) DeleteLease(label string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	err := s.db.Update(func(tx *bolt.Tx) error {
 		leases := tx.Bucket(bucketLeases)
 		key := []byte(label)
 		if leases.Get(key) == nil {
 			return ErrNotFound
 		}
-		if err := leases.Delete(key); err != nil {
-			return err
-		}
-		eventIDs, err := leaseEventIDs(tx, label)
-		if err != nil {
-			return err
-		}
-		for _, id := range eventIDs {
-			if _, _, err := deleteEventInTx(tx, id); err != nil {
-				return err
-			}
-		}
-		return nil
+		return leases.Delete(key)
 	})
+	if err != nil {
+		return err
+	}
+	_, err = s.clearLeaseEvents(label)
+	return err
 }
 
 func (s *Store) EnsureLeases(now time.Time) (created bool, err error) {
@@ -261,6 +256,9 @@ func (s *Store) AddEvent(e Event, body []byte) (Event, error) {
 		if err := tx.Bucket(bucketBodies).Put(key, body); err != nil {
 			return err
 		}
+		if err := tx.Bucket(bucketLeaseEvents).Put(leaseEventKey(e.Lease, id), []byte{1}); err != nil {
+			return err
+		}
 		return adjustBytes(tx, int64(len(record)+len(body)))
 	})
 	if err != nil {
@@ -280,9 +278,6 @@ func (s *Store) ListEvents(q EventQuery) ([]Event, error) {
 		if err := json.Unmarshal(v, &e); err != nil {
 			return err
 		}
-		if q.Lease != "" && e.Lease != q.Lease {
-			return nil
-		}
 		if q.Proto != "" && e.Proto != q.Proto {
 			return nil
 		}
@@ -290,6 +285,62 @@ func (s *Store) ListEvents(q EventQuery) ([]Event, error) {
 		return nil
 	}
 	err := s.db.View(func(tx *bolt.Tx) error {
+		if q.Lease != "" {
+			prefix := leasePrefix(q.Lease)
+			records := tx.Bucket(bucketEvents)
+			c := tx.Bucket(bucketLeaseEvents).Cursor()
+			idOf := func(k []byte) uint64 {
+				return binary.BigEndian.Uint64(k[len(k)-8:])
+			}
+			visit := func(id uint64) error {
+				v := records.Get(eventKey(id))
+				if v == nil {
+					return nil
+				}
+				return match(v)
+			}
+			if q.After > 0 {
+				if q.After == math.MaxUint64 {
+					return nil
+				}
+				seek := append(append([]byte{}, prefix...), eventKey(q.After+1)...)
+				k, _ := c.Seek(seek)
+				for k != nil && len(events) < limit && bytes.HasPrefix(k, prefix) {
+					id := idOf(k)
+					if q.Before > 0 && id >= q.Before {
+						break
+					}
+					if err := visit(id); err != nil {
+						return err
+					}
+					k, _ = c.Next()
+				}
+				return nil
+			}
+			var k []byte
+			if q.Before == 0 {
+				end := append(append([]byte{}, prefix...), bytes.Repeat([]byte{0xff}, 8)...)
+				k, _ = c.Seek(end)
+				if k == nil || !bytes.HasPrefix(k, prefix) {
+					k, _ = c.Prev()
+				}
+			} else {
+				seek := append(append([]byte{}, prefix...), eventKey(q.Before)...)
+				k, _ = c.Seek(seek)
+				if k == nil || !bytes.HasPrefix(k, prefix) {
+					k, _ = c.Prev()
+				} else if idOf(k) >= q.Before {
+					k, _ = c.Prev()
+				}
+			}
+			for k != nil && len(events) < limit && bytes.HasPrefix(k, prefix) {
+				if err := visit(idOf(k)); err != nil {
+					return err
+				}
+				k, _ = c.Prev()
+			}
+			return nil
+		}
 		c := tx.Bucket(bucketEvents).Cursor()
 		if q.After > 0 {
 			var k, v []byte
@@ -369,27 +420,43 @@ func (s *Store) DeleteEvent(id uint64) error {
 }
 
 func (s *Store) ClearEvents(lease string) (int, error) {
+	return s.clearLeaseEvents(lease)
+}
+
+func (s *Store) clearLeaseEvents(lease string) (int, error) {
+	prefix := leasePrefix(lease)
 	removed := 0
-	err := s.db.Update(func(tx *bolt.Tx) error {
-		eventIDs, err := leaseEventIDs(tx, lease)
+	for {
+		var eventIDs []uint64
+		err := s.db.View(func(tx *bolt.Tx) error {
+			c := tx.Bucket(bucketLeaseEvents).Cursor()
+			for k, _ := c.Seek(prefix); k != nil && len(eventIDs) < purgeBatch && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
+				eventIDs = append(eventIDs, binary.BigEndian.Uint64(k[len(k)-8:]))
+			}
+			return nil
+		})
 		if err != nil {
-			return err
+			return removed, err
 		}
-		for _, id := range eventIDs {
-			_, deleted, err := deleteEventInTx(tx, id)
-			if err != nil {
-				return err
-			}
-			if deleted {
-				removed++
-			}
+		if len(eventIDs) == 0 {
+			return removed, nil
 		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
+		err = s.db.Update(func(tx *bolt.Tx) error {
+			for _, id := range eventIDs {
+				_, deleted, err := deleteEventInTx(tx, id)
+				if err != nil {
+					return err
+				}
+				if deleted {
+					removed++
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return removed, err
+		}
 	}
-	return removed, nil
 }
 
 func (s *Store) Purge(now time.Time, retention time.Duration, maxBytes int64) (int, error) {
@@ -553,6 +620,10 @@ func deleteEventInTx(tx *bolt.Tx, id uint64) (int64, bool, error) {
 	if record == nil {
 		return 0, false, nil
 	}
+	var e Event
+	if err := json.Unmarshal(record, &e); err != nil {
+		return 0, false, err
+	}
 	bodies := tx.Bucket(bucketBodies)
 	body := bodies.Get(key)
 	size := int64(len(record) + len(body))
@@ -562,23 +633,24 @@ func deleteEventInTx(tx *bolt.Tx, id uint64) (int64, bool, error) {
 	if err := bodies.Delete(key); err != nil {
 		return 0, false, err
 	}
+	if err := tx.Bucket(bucketLeaseEvents).Delete(leaseEventKey(e.Lease, id)); err != nil {
+		return 0, false, err
+	}
 	if err := adjustBytes(tx, -size); err != nil {
 		return 0, false, err
 	}
 	return size, true, nil
 }
 
-func leaseEventIDs(tx *bolt.Tx, lease string) ([]uint64, error) {
-	var ids []uint64
-	err := tx.Bucket(bucketEvents).ForEach(func(k, v []byte) error {
-		var e Event
-		if err := json.Unmarshal(v, &e); err != nil {
-			return err
-		}
-		if e.Lease == lease {
-			ids = append(ids, binary.BigEndian.Uint64(k))
-		}
-		return nil
-	})
-	return ids, err
+func leasePrefix(lease string) []byte {
+	p := make([]byte, len(lease)+1)
+	copy(p, lease)
+	return p
+}
+
+func leaseEventKey(lease string, id uint64) []byte {
+	key := make([]byte, len(lease)+1+8)
+	copy(key, lease)
+	binary.BigEndian.PutUint64(key[len(lease)+1:], id)
+	return key
 }
