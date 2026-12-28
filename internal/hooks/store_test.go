@@ -1,0 +1,228 @@
+package hooks
+
+import (
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func openTestStore(t *testing.T, path string) *Store {
+	t.Helper()
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func testStore(t *testing.T) *Store {
+	return openTestStore(t, filepath.Join(t.TempDir(), "hooks.db"))
+}
+
+func httpEvent(lease string) Event {
+	return Event{Lease: lease, Proto: ProtoHTTP, Peer: "203.0.113.7:4444",
+		HTTP: &HTTPEvent{HTTPSummary: HTTPSummary{Method: "GET", Target: "/", Status: 200, Route: "default"}}}
+}
+
+func mustList(t *testing.T, s *Store, q EventQuery) []Event {
+	t.Helper()
+	evs, err := s.ListEvents(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evs
+}
+
+func ids(evs []Event) []uint64 {
+	out := make([]uint64, len(evs))
+	for i, e := range evs {
+		out[i] = e.ID
+	}
+	return out
+}
+
+func TestStoreLeaseLifecycle(t *testing.T) {
+	s := testStore(t)
+	now := time.Now().UTC()
+
+	l, err := s.CreateLease("demo", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Label != "demo" || l.Revision != 1 || l.Default.Status != 200 || !l.Created.Equal(now) {
+		t.Fatalf("created = %+v", l)
+	}
+	if _, err := s.CreateLease("demo", now); err != ErrLeaseTaken {
+		t.Fatalf("duplicate lease: %v, want ErrLeaseTaken", err)
+	}
+
+	l.Default.Body = "hello"
+	saved, err := s.SaveLease(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Revision != 2 || saved.Default.Body != "hello" {
+		t.Fatalf("saved = %+v", saved)
+	}
+	if _, err := s.SaveLease(l); err != ErrStaleRevision {
+		t.Fatalf("stale save: %v, want ErrStaleRevision", err)
+	}
+	if _, err := s.SaveLease(Lease{Label: "ghost", Revision: 1}); err != ErrNotFound {
+		t.Fatalf("save of a missing lease: %v, want ErrNotFound", err)
+	}
+
+	if err := s.DeleteLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveLease(saved); err != ErrNotFound {
+		t.Fatalf("save after delete resurrected the lease: %v", err)
+	}
+	if _, err := s.GetLease("demo"); err != ErrNotFound {
+		t.Fatalf("get after delete: %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteLease("demo"); err != ErrNotFound {
+		t.Fatalf("second delete: %v, want ErrNotFound", err)
+	}
+}
+
+func TestStoreEnsureLeases(t *testing.T) {
+	s := testStore(t)
+	created, err := s.EnsureLeases(time.Now())
+	if err != nil || !created {
+		t.Fatalf("first EnsureLeases = %v, %v", created, err)
+	}
+	leases, _ := s.ListLeases()
+	if len(leases) != 1 || len(leases[0].Label) != 8 {
+		t.Fatalf("leases = %+v", leases)
+	}
+	if created, _ := s.EnsureLeases(time.Now()); created {
+		t.Fatal("second EnsureLeases created another lease")
+	}
+}
+
+func TestStoreZone(t *testing.T) {
+	s := testStore(t)
+	z, _ := s.GetZone()
+	if z.Revision != 0 || len(z.TXT) != 0 {
+		t.Fatalf("initial zone = %+v", z)
+	}
+	z.TXT = []ZoneTXT{{Name: "_acme-challenge", Values: []string{"abc"}}}
+	saved, err := s.SaveZone(z)
+	if err != nil || saved.Revision != 1 {
+		t.Fatalf("SaveZone = %+v, %v", saved, err)
+	}
+	if _, err := s.SaveZone(z); err != ErrStaleRevision {
+		t.Fatalf("stale zone save: %v, want ErrStaleRevision", err)
+	}
+	if got, _ := s.GetZone(); !reflect.DeepEqual(got.TXT, z.TXT) || got.Revision != 1 {
+		t.Fatalf("GetZone = %+v", got)
+	}
+}
+
+func TestStoreEvents(t *testing.T) {
+	s := testStore(t)
+	s.CreateLease("a", time.Now())
+	s.CreateLease("b", time.Now())
+
+	e1, _ := s.AddEvent(httpEvent("a"), []byte("one"))
+	e2, _ := s.AddEvent(Event{Lease: "a", Proto: ProtoDNS, DNS: &DNSEvent{}}, nil)
+	e3, _ := s.AddEvent(httpEvent("b"), []byte("three"))
+	if e1.ID != 1 || e2.ID != 2 || e3.ID != 3 {
+		t.Fatalf("ids = %d %d %d, want 1 2 3", e1.ID, e2.ID, e3.ID)
+	}
+	if e1.Time.IsZero() {
+		t.Fatal("AddEvent left Time zero")
+	}
+	if got := e1.Summary().Summary.(HTTPSummary).Method; got != "GET" {
+		t.Fatalf("summary method = %q", got)
+	}
+
+	equals := func(name string, got, want []uint64) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: ids = %v, want %v", name, got, want)
+		}
+	}
+	equals("newest first", ids(mustList(t, s, EventQuery{})), []uint64{3, 2, 1})
+	equals("after ascending", ids(mustList(t, s, EventQuery{After: 1})), []uint64{2, 3})
+	equals("before descending", ids(mustList(t, s, EventQuery{Before: 3})), []uint64{2, 1})
+	equals("limit", ids(mustList(t, s, EventQuery{Limit: 2})), []uint64{3, 2})
+	equals("lease filter", ids(mustList(t, s, EventQuery{Lease: "a"})), []uint64{2, 1})
+	equals("proto filter", ids(mustList(t, s, EventQuery{Proto: ProtoDNS})), []uint64{2})
+	equals("after wins over before", ids(mustList(t, s, EventQuery{After: 1, Before: 3})), []uint64{2})
+
+	ev, body, err := s.GetEvent(3)
+	if err != nil || ev.Lease != "b" || string(body) != "three" {
+		t.Fatalf("GetEvent = %+v, %q, %v", ev, body, err)
+	}
+	if _, _, err := s.GetEvent(99); err != ErrNotFound {
+		t.Fatalf("missing event: %v, want ErrNotFound", err)
+	}
+
+	if n, _, _ := s.Usage(); n != 3 {
+		t.Fatalf("usage events = %d, want 3", n)
+	}
+	if err := s.DeleteEvent(2); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, _ := s.Usage(); n != 2 {
+		t.Fatalf("usage events after delete = %d, want 2", n)
+	}
+	cleared, err := s.ClearEvents("a")
+	if err != nil || cleared != 1 {
+		t.Fatalf("ClearEvents = %d, %v", cleared, err)
+	}
+	equals("after clear", ids(mustList(t, s, EventQuery{})), []uint64{3})
+}
+
+func TestStorePurge(t *testing.T) {
+	s := testStore(t)
+	s.CreateLease("a", time.Now())
+	now := time.Now().UTC()
+	s.AddEvent(Event{Lease: "a", Time: now.Add(-200 * time.Hour), Proto: ProtoHTTP, HTTP: &HTTPEvent{}}, []byte("old"))
+	keep, _ := s.AddEvent(Event{Lease: "a", Time: now, Proto: ProtoHTTP, HTTP: &HTTPEvent{}}, []byte("keep"))
+	bare, _ := s.AddEvent(Event{Lease: "a", Time: now, Proto: ProtoDNS, DNS: &DNSEvent{}}, nil)
+
+	if _, bytes, _ := s.Usage(); bytes == 0 {
+		t.Fatal("a bodyless event was not charged")
+	}
+
+	removed, err := s.Purge(now, 168*time.Hour, 1<<30)
+	if err != nil || removed != 1 {
+		t.Fatalf("purge by age = %d, %v", removed, err)
+	}
+	if got := ids(mustList(t, s, EventQuery{})); !reflect.DeepEqual(got, []uint64{bare.ID, keep.ID}) {
+		t.Fatalf("after age purge ids = %v", got)
+	}
+
+	_, total, _ := s.Usage()
+	removed, err = s.Purge(now, 168*time.Hour, total-1)
+	if err != nil || removed != 1 {
+		t.Fatalf("purge by bytes = %d, %v", removed, err)
+	}
+	if got := ids(mustList(t, s, EventQuery{})); !reflect.DeepEqual(got, []uint64{bare.ID}) {
+		t.Fatalf("after byte purge ids = %v, want only the newest", got)
+	}
+}
+
+func TestStorePersistsAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.db")
+	s := openTestStore(t, path)
+	s.CreateLease("demo", time.Now())
+	first, _ := s.AddEvent(httpEvent("demo"), []byte("body"))
+	s.Close()
+
+	s2 := openTestStore(t, path)
+	if _, err := s2.GetLease("demo"); err != nil {
+		t.Fatalf("lease lost: %v", err)
+	}
+	if _, body, err := s2.GetEvent(first.ID); err != nil || string(body) != "body" {
+		t.Fatalf("event lost: %q, %v", body, err)
+	}
+	next, _ := s2.AddEvent(httpEvent("demo"), nil)
+	if next.ID != first.ID+1 {
+		t.Fatalf("next id = %d, want %d", next.ID, first.ID+1)
+	}
+}
