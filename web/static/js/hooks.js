@@ -1134,16 +1134,16 @@ function messageRawView(detail) {
 
 function textRawView(detail) {
   const parsed = detail.parsed;
-  if (detail.parse_error || !parsed) {
-    return document.createDocumentFragment();
-  }
-  if (parsed.text) {
+  if (parsed && parsed.text) {
     return buildRawView(
       [],
       buildBodyView({ data: parsed.text }, showEscapes),
       showEscapes,
       false
     );
+  }
+  if (!parsed || detail.parse_error) {
+    return document.createDocumentFragment();
   }
   const notice = document.createElement("div");
   notice.className = "hooks-empty";
@@ -1312,8 +1312,9 @@ function renderSMTPEventDetail(detail) {
       messageRows.push({ name: "Part " + (index + 1), value: pieces.join(", ") });
     });
   }
+  const showText = Boolean(parsed && (parsed.text || !detail.parse_error));
   const messageSection = document.createElement("div");
-  messageSection.className = "detail-section";
+  messageSection.className = showText ? "detail-section" : "detail-section last";
   const messageTitle = document.createElement("div");
   messageTitle.className = "detail-title";
   messageTitle.textContent = "Message";
@@ -1328,14 +1329,16 @@ function renderSMTPEventDetail(detail) {
   messageSection.appendChild(messageRawView(detail));
   fragment.appendChild(messageSection);
 
-  const textSection = document.createElement("div");
-  textSection.className = "detail-section last";
-  const textTitle = document.createElement("div");
-  textTitle.className = "detail-title";
-  textTitle.textContent = "Text";
-  textSection.appendChild(textTitle);
-  textSection.appendChild(textRawView(detail));
-  fragment.appendChild(textSection);
+  if (showText) {
+    const textSection = document.createElement("div");
+    textSection.className = "detail-section last";
+    const textTitle = document.createElement("div");
+    textTitle.className = "detail-title";
+    textTitle.textContent = "Text";
+    textSection.appendChild(textTitle);
+    textSection.appendChild(textRawView(detail));
+    fragment.appendChild(textSection);
+  }
 
   return fragment;
 }
