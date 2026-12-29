@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,11 +26,7 @@ func startSMTPServer(t *testing.T, svc *Service, tlsConfig *tls.Config) (addr st
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := svc.Config()
-	if cfg.SMTPSessions < 1 {
-		cfg.SMTPSessions = 64
-	}
-	srv := NewSMTPServer(cfg, svc, zap.NewNop(), tlsConfig)
+	srv := NewSMTPServer(svc.Config(), svc, zap.NewNop(), tlsConfig)
 	if err := srv.StartOn(ln); err != nil {
 		ln.Close()
 		t.Fatal(err)
@@ -88,6 +87,51 @@ func smtpCode(t *testing.T, err error, want int) *smtp.SMTPError {
 		t.Fatalf("SMTP code = %d (%s), want %d", smtpErr.Code, smtpErr.Message, want)
 	}
 	return smtpErr
+}
+
+func readSMTPReply(t *testing.T, r *bufio.Reader) (int, string) {
+	t.Helper()
+	line, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(line) < 4 {
+		t.Fatalf("short SMTP reply %q", line)
+	}
+	code, err := strconv.Atoi(line[:3])
+	if err != nil {
+		t.Fatalf("SMTP reply %q: %v", line, err)
+	}
+	var text strings.Builder
+	text.WriteString(strings.TrimRight(line[4:], "\r\n"))
+	for line[3] == '-' {
+		line, err = r.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(line) < 4 {
+			t.Fatalf("short SMTP reply %q", line)
+		}
+		text.WriteByte('\n')
+		text.WriteString(strings.TrimRight(line[4:], "\r\n"))
+	}
+	return code, text.String()
+}
+
+func rawSMTPWrite(t *testing.T, conn net.Conn, text string) {
+	t.Helper()
+	if _, err := conn.Write([]byte(text)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func expectSMTPCode(t *testing.T, r *bufio.Reader, want int) string {
+	t.Helper()
+	code, text := readSMTPReply(t, r)
+	if code != want {
+		t.Fatalf("SMTP reply = %d %q, want %d", code, text, want)
+	}
+	return text
 }
 
 func TestSMTPServerAccepts(t *testing.T) {
@@ -230,7 +274,6 @@ func TestSMTPServerRecipients(t *testing.T) {
 
 func TestSMTPServerOversized(t *testing.T) {
 	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
-	cfg.SMTPSessions = 64
 	cfg.MaxMessageBytes = 1024
 	svc := NewService(cfg, zap.NewNop())
 	t.Cleanup(func() { svc.Shutdown(context.Background()) })
@@ -404,5 +447,214 @@ func TestSMTPServerStartTLSAdvertised(t *testing.T) {
 	}
 	if ok, _ := c.Extension("STARTTLS"); !ok {
 		t.Fatal("STARTTLS is not advertised")
+	}
+}
+
+func TestSMTPServerStartTLSStoresTLS(t *testing.T) {
+	svc := testService(t)
+	if _, err := svc.CreateLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(mustList(t, svc.Store(), EventQuery{Lease: "demo"}))
+	certPath, keyPath := testutil.WriteSelfSignedCert(t, t.TempDir(), "mx.hooks.example.com")
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := startSMTPServer(t, svc, &tls.Config{Certificates: []tls.Certificate{cert}})
+
+	c, err := smtp.DialStartTLS(addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Mail("sender@example.org", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rcpt("qa@demo.hooks.example.com", nil); err != nil {
+		t.Fatal(err)
+	}
+	w, err := c.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("Subject: tls\r\n\r\nbody\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	if len(after) != before+1 {
+		t.Fatalf("events = %d, want %d", len(after), before+1)
+	}
+	if after[0].SMTP == nil || !after[0].SMTP.TLS {
+		t.Fatalf("smtp event = %+v", after[0].SMTP)
+	}
+}
+
+func TestSMTPServerNestedMailRejected(t *testing.T) {
+	svc := testService(t)
+	if _, err := svc.CreateLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(mustList(t, svc.Store(), EventQuery{Lease: "demo"}))
+	addr := startSMTPServer(t, svc, nil)
+
+	c, err := smtp.Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Hello("mail.target.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Mail("first@example.org", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rcpt("qa@demo.hooks.example.com", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Mail("second@example.org", nil); err != nil {
+		t.Fatal(err)
+	}
+	w, err := c.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("Subject: nested\r\n\r\nbody\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	smtpErr := smtpCode(t, w.Close(), 554)
+	if smtpErr.Message != "no valid recipients" {
+		t.Fatalf("nested mail message = %q", smtpErr.Message)
+	}
+	if got := len(mustList(t, svc.Store(), EventQuery{Lease: "demo"})); got != before {
+		t.Fatalf("events = %d, want %d", got, before)
+	}
+}
+
+func TestSMTPServerBDAT(t *testing.T) {
+	svc := testService(t)
+	if _, err := svc.CreateLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	addr := startSMTPServer(t, svc, nil)
+	message := []byte("Subject: bdat\r\n\r\nchunked body\r\n")
+
+	rcptErrors, dataErr := sendMail(t, addr, "mail.target.example", "", []string{"qa@demo.hooks.example.com"}, message)
+	if len(rcptErrors) != 0 || dataErr != nil {
+		t.Fatalf("data send = %v, %v", rcptErrors, dataErr)
+	}
+	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	if len(events) != 1 {
+		t.Fatalf("events after DATA = %d, want 1", len(events))
+	}
+	dataSummary := events[0].SMTP.SMTPSummary
+	dataHeaders := events[0].SMTP.Headers
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	expectSMTPCode(t, r, 220)
+	rawSMTPWrite(t, conn, "EHLO mail.target.example\r\n")
+	if text := expectSMTPCode(t, r, 250); !strings.Contains(text, "CHUNKING") {
+		t.Fatalf("EHLO extensions = %q", text)
+	}
+	rawSMTPWrite(t, conn, "MAIL FROM:<>\r\n")
+	expectSMTPCode(t, r, 250)
+	rawSMTPWrite(t, conn, "RCPT TO:<qa@demo.hooks.example.com>\r\n")
+	expectSMTPCode(t, r, 250)
+
+	split := len(message) / 2
+	chunk1, chunk2 := message[:split], message[split:]
+	rawSMTPWrite(t, conn, "BDAT "+strconv.Itoa(len(chunk1))+"\r\n")
+	rawSMTPWrite(t, conn, string(chunk1))
+	expectSMTPCode(t, r, 250)
+	rawSMTPWrite(t, conn, "BDAT "+strconv.Itoa(len(chunk2))+" LAST\r\n")
+	rawSMTPWrite(t, conn, string(chunk2))
+	expectSMTPCode(t, r, 250)
+	rawSMTPWrite(t, conn, "QUIT\r\n")
+	expectSMTPCode(t, r, 221)
+
+	after := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	if len(after) != 2 {
+		t.Fatalf("events after BDAT = %d, want 2", len(after))
+	}
+	bdat := after[0].SMTP
+	if bdat == nil || !reflect.DeepEqual(bdat.SMTPSummary, dataSummary) || !reflect.DeepEqual(bdat.Headers, dataHeaders) {
+		t.Fatalf("bdat event = %+v, data summary = %+v", bdat, dataSummary)
+	}
+	_, body, err := svc.Store().GetEvent(after[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(body, message) {
+		t.Fatalf("bdat body = %q, want %q", body, message)
+	}
+}
+
+func TestSMTPServerDataLineTooLong(t *testing.T) {
+	svc := testService(t)
+	if _, err := svc.CreateLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(mustList(t, svc.Store(), EventQuery{Lease: "demo"}))
+	addr := startSMTPServer(t, svc, nil)
+
+	c, err := smtp.Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Hello("mail.target.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Mail("sender@example.org", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rcpt("qa@demo.hooks.example.com", nil); err != nil {
+		t.Fatal(err)
+	}
+	w, err := c.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(bytes.Repeat([]byte("x"), 2100)); err != nil {
+		t.Fatal(err)
+	}
+	smtpErr := smtpCode(t, w.Close(), 500)
+	if smtpErr.Message != "line too long" {
+		t.Fatalf("long line message = %q", smtpErr.Message)
+	}
+	if got := len(mustList(t, svc.Store(), EventQuery{Lease: "demo"})); got != before {
+		t.Fatalf("events = %d, want %d", got, before)
+	}
+}
+
+func TestSMTPServerDecodesSubject(t *testing.T) {
+	svc := testService(t)
+	if _, err := svc.CreateLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	addr := startSMTPServer(t, svc, nil)
+	rawSubject := "=?UTF-8?Q?R=C3=A9sum=C3=A9?="
+	message := []byte("Subject: " + rawSubject + "\r\n\r\nbody\r\n")
+	rcptErrors, dataErr := sendMail(t, addr, "mail.target.example", "sender@example.org", []string{"qa@demo.hooks.example.com"}, message)
+	if len(rcptErrors) != 0 || dataErr != nil {
+		t.Fatalf("send = %v, %v", rcptErrors, dataErr)
+	}
+	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	if len(events) != 1 || events[0].SMTP == nil {
+		t.Fatalf("events = %+v", events)
+	}
+	if events[0].SMTP.Subject != "R\xc3\xa9sum\xc3\xa9" {
+		t.Fatalf("subject = %q", events[0].SMTP.Subject)
+	}
+	if got := pairValue(events[0].SMTP.Headers, "Subject"); got != rawSubject {
+		t.Fatalf("raw subject header = %q, want %q", got, rawSubject)
 	}
 }

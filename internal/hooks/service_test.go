@@ -38,6 +38,7 @@ func testHooksConfig(dbPath string) config.HooksConfig {
 		HTTPSAddr:       ":443",
 		DNSAddr:         "",
 		SMTPAddr:        "",
+		SMTPSessions:    64,
 		DBPath:          dbPath,
 		RetentionHours:  168,
 		MaxBodyBytes:    1 << 20,

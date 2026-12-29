@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/mail"
 	"net/textproto"
@@ -27,6 +28,7 @@ type SMTPServer struct {
 	sessions chan struct{}
 
 	mu       sync.Mutex
+	ln       net.Listener
 	stopping bool
 	stopped  bool
 }
@@ -81,6 +83,14 @@ func (s *SMTPServer) Start() error {
 }
 
 func (s *SMTPServer) StartOn(ln net.Listener) error {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		ln.Close()
+		return errors.New("smtp server is stopped")
+	}
+	s.ln = ln
+	s.mu.Unlock()
 	go func() {
 		err := s.srv.Serve(ln)
 		if err == nil {
@@ -106,13 +116,19 @@ func (s *SMTPServer) Shutdown(ctx context.Context) error {
 	}
 	s.stopped = true
 	s.stopping = true
+	ln := s.ln
 	s.mu.Unlock()
 
+	if ln != nil {
+		ln.Close()
+	}
 	err := s.srv.Shutdown(ctx)
-	if errors.Is(err, smtp.ErrServerClosed) {
+	if errors.Is(err, smtp.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 		err = nil
 	}
-	s.svc.SetProto("smtp", ProtoState{Enabled: true, Addr: s.cfg.SMTPAddr, Status: "down"})
+	if s.svc.Proto("smtp").Status == "up" {
+		s.svc.SetProto("smtp", ProtoState{Enabled: true, Addr: s.cfg.SMTPAddr, Status: "down"})
+	}
 	return err
 }
 
@@ -199,10 +215,16 @@ func (s *smtpSession) Rcpt(to string, _ *smtp.RcptOptions) error {
 }
 
 func (s *smtpSession) Data(r io.Reader) error {
+	if s.lease == "" {
+		return &smtp.SMTPError{Code: 554, EnhancedCode: smtp.EnhancedCode{5, 5, 1}, Message: "no valid recipients"}
+	}
 	limit := s.srv.cfg.MaxMessageBytes
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if errors.Is(err, smtp.ErrDataTooLarge) || int64(len(data)) > limit {
 		return &smtp.SMTPError{Code: 552, EnhancedCode: smtp.EnhancedCode{5, 3, 4}, Message: "max message size exceeded"}
+	}
+	if errors.Is(err, smtp.ErrTooLongLine) {
+		return &smtp.SMTPError{Code: 500, EnhancedCode: smtp.EnhancedCode{5, 4, 0}, Message: "line too long"}
 	}
 	if err != nil {
 		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 5, 1}, Message: "temporary failure"}
@@ -217,7 +239,8 @@ func (s *smtpSession) Data(r io.Reader) error {
 				headers = append(headers, Pair{Name: name, Value: value})
 			}
 		}
-		subject = msg.Header.Get("Subject")
+		dec := &mime.WordDecoder{CharsetReader: messageCharsetReader}
+		subject = decodeHeader(dec, msg.Header.Get("Subject"))
 	}
 
 	event := Event{
