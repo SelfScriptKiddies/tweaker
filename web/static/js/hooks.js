@@ -749,7 +749,6 @@ function renderPairs(pairs) {
 }
 
 function isEscapableCode(code) {
-  if (code === 0x0a) return false;
   return (
     code < 0x20 ||
     code === 0x7f ||
@@ -780,11 +779,13 @@ function appendRawText(container, text, escapes) {
     }
     const span = document.createElement("span");
     span.className = "escape";
-    if (code === 0x0d) span.textContent = "\\r";
+    if (code === 0x0a) span.textContent = "\\n";
+    else if (code === 0x0d) span.textContent = "\\r";
     else if (code === 0x09) span.textContent = "\\t";
     else if (code <= 0xff) span.textContent = "\\x" + code.toString(16).padStart(2, "0");
     else span.textContent = "\\u" + code.toString(16).padStart(4, "0");
     container.appendChild(span);
+    if (code === 0x0a) container.appendChild(document.createTextNode("\n"));
     i = next;
     start = i;
   }
@@ -906,15 +907,16 @@ function responseHeadLines(http, resp) {
   return lines;
 }
 
-function buildRawView(headLines, bodyEl, escapes) {
+function buildRawView(headLines, bodyEl, escapes, crlf) {
   const view = document.createElement("div");
   view.className = "raw-view";
   const head = document.createElement("pre");
   head.className = "raw-head";
+  const eol = escapes && crlf ? "\r\n" : "\n";
   for (const line of headLines) {
-    appendRawText(head, line + "\n", escapes);
+    appendRawText(head, line + eol, escapes);
   }
-  appendRawText(head, "\n", escapes);
+  appendRawText(head, eol, escapes);
   view.appendChild(head);
   view.appendChild(bodyEl);
   return view;
@@ -974,12 +976,19 @@ function buildInfoSection(title, rows, query) {
 
 function requestRawView(detail) {
   const http = detail.http || {};
-  return buildRawView(requestHeadLines(http), buildBodyView(detail.body, showEscapes), showEscapes);
+  const crlf = /^HTTP\/1/i.test(http.http_version || "");
+  return buildRawView(
+    requestHeadLines(http),
+    buildBodyView(detail.body, showEscapes),
+    showEscapes,
+    crlf
+  );
 }
 
 function responseRawView(detail) {
   const http = detail.http || {};
   const resp = http.response;
+  const crlf = /^HTTP\/1/i.test(http.http_version || "");
   let body;
   if (http.method === "HEAD" || resp.status === 204 || resp.status === 304) {
     body = document.createElement("div");
@@ -988,7 +997,7 @@ function responseRawView(detail) {
   } else {
     body = buildResponseRawBody(resp, showEscapes);
   }
-  return buildRawView(responseHeadLines(http, resp), body, showEscapes);
+  return buildRawView(responseHeadLines(http, resp), body, showEscapes, crlf);
 }
 
 function renderHTTPDetail(detail) {

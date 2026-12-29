@@ -948,20 +948,23 @@ body.hooks-all .inbox-table .lease-col {
   margin: 0 0 8px;
 }
 .detail-info summary {
-  display: inline-block;
-  background-color: #e7e7e7;
-  border-style: dashed;
-  border-color: #000;
-  border-radius: 6px;
-  padding: 4px 16px;
+  display: list-item;
+  list-style: none;
+  padding: 2px 0;
   cursor: pointer;
+  user-select: none;
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: normal;
   color: #000;
 }
-.detail-info[open] > summary {
-  background-color: #000;
-  color: #fff;
+.detail-info > summary::before {
+  content: "\25B8";
+  color: #888;
+  margin-right: 4px;
+}
+.detail-info[open] > summary::before {
+  content: "\25BE";
 }
 .detail-info summary:focus-visible {
   outline: 2px solid #000;
