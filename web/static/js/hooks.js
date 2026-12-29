@@ -16,6 +16,7 @@ const hooksState = {
   hasMore: false,
   selectedEventId: null,
   removalNoted: false,
+  fileHints: [],
 };
 
 const HOOKS_DISABLED_MSG = "Webhooks are disabled. Set hooks.domain in the config to turn them on.";
@@ -94,6 +95,16 @@ async function loadLeases() {
   } else {
     hooksLeasesFailed = true;
   }
+}
+
+async function loadFileHints() {
+  const res = await api("GET", "/api/files?path=%2F");
+  const entries =
+    res.ok && res.data && Array.isArray(res.data.entries) ? res.data.entries : [];
+  hooksState.fileHints = entries.map((entry) => {
+    const name = entry && entry.name != null ? String(entry.name) : "";
+    return entry && entry.is_dir ? name + "/" : name;
+  });
 }
 
 function renderLeaseBar() {
@@ -1018,11 +1029,12 @@ function cloneResponse(raw) {
     delay_ms: Number.isFinite(delay) ? delay : 0,
     headers: headers,
     body: src.body == null ? "" : String(src.body),
+    file: src.file == null ? "" : String(src.file),
   };
 }
 
 function emptyResponse() {
-  return { status: 200, delay_ms: 0, headers: [], body: "" };
+  return { status: 200, delay_ms: 0, headers: [], body: "", file: "" };
 }
 
 function splitContentTypeHeaders(headers) {
@@ -1056,6 +1068,20 @@ function isJSONContentType(value) {
   return media === "application/json" || media.endsWith("+json");
 }
 
+function isValidFilePath(value) {
+  if (typeof value !== "string" || value === "") return false;
+  if (new TextEncoder().encode(value).length > 512) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || value[i] === "\\") return false;
+  }
+  if (value.startsWith("/") || value.startsWith("..")) return false;
+  for (const segment of value.split("/")) {
+    if (segment === "" || segment === "." || segment === "..") return false;
+  }
+  return true;
+}
+
 function validateResponseFields(prefix, response) {
   const errors = [];
   if (!Number.isInteger(response.status) || response.status < 200 || response.status > 599) {
@@ -1064,12 +1090,21 @@ function validateResponseFields(prefix, response) {
   if (!Number.isInteger(response.delay_ms) || response.delay_ms < 0 || response.delay_ms > 10000) {
     errors.push({ field: prefix + ".delay_ms", message: "delay must be between 0 and 10000 ms" });
   }
-  const contentType = contentTypeOf(response);
-  if (isJSONContentType(contentType) && response.body !== "") {
-    try {
-      JSON.parse(response.body);
-    } catch (_) {
-      errors.push({ field: prefix + ".body", message: "body must be valid JSON" });
+  if (response.file) {
+    if (!isValidFilePath(response.file)) {
+      errors.push({
+        field: prefix + ".file",
+        message: "file path must be a relative path without . or .. segments",
+      });
+    }
+  } else {
+    const contentType = contentTypeOf(response);
+    if (isJSONContentType(contentType) && response.body !== "") {
+      try {
+        JSON.parse(response.body);
+      } catch (_) {
+        errors.push({ field: prefix + ".body", message: "body must be valid JSON" });
+      }
     }
   }
   return errors;
@@ -1193,7 +1228,7 @@ function responseFields(prefix, initialResponse) {
   statusInput.max = "599";
   statusInput.dataset.field = prefix + ".status";
   statusInput.value = String(initial.status);
-  addField("Status", statusInput);
+  const statusField = addField("Status", statusInput);
 
   const delayInput = document.createElement("input");
   delayInput.type = "number";
@@ -1203,6 +1238,21 @@ function responseFields(prefix, initialResponse) {
   delayInput.dataset.field = prefix + ".delay_ms";
   delayInput.value = String(initial.delay_ms);
   addField("Delay in ms", delayInput);
+
+  const kindSelect = document.createElement("select");
+  kindSelect.className = "form-input";
+  kindSelect.dataset.field = prefix + ".kind";
+  for (const [value, text] of [
+    ["text", "Text"],
+    ["file", "File"],
+  ]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    kindSelect.appendChild(option);
+  }
+  kindSelect.value = initial.file !== "" ? "file" : "text";
+  addField("Body", kindSelect);
 
   const split = splitContentTypeHeaders(initial.headers);
   let selectedContentType = "";
@@ -1224,8 +1274,9 @@ function responseFields(prefix, initialResponse) {
     option.value = value;
     option.textContent = text;
     contentTypeSelect.appendChild(option);
+    return option;
   };
-  addOption("", "(server default)");
+  const contentTypeDefaultOption = addOption("", "(server default)");
   for (const preset of CONTENT_TYPE_PRESETS) addOption(preset, preset);
   addOption("custom", "custom");
   contentTypeSelect.value = selectedContentType;
@@ -1339,17 +1390,45 @@ function responseFields(prefix, initialResponse) {
   headersField.appendChild(headersBlock);
   root.appendChild(headersField);
 
+  const fileInput = document.createElement("input");
+  fileInput.type = "text";
+  fileInput.className = "form-input";
+  fileInput.dataset.field = prefix + ".file";
+  fileInput.placeholder = "tools/linpeas.sh";
+  fileInput.value = initial.file;
+  const fileField = addField("File path", fileInput);
+  const hintsId = "hook-file-hints-" + ++formFieldSeq;
+  const hintsList = document.createElement("datalist");
+  hintsList.id = hintsId;
+  fileInput.setAttribute("list", hintsId);
+  for (const hint of hooksState.fileHints) {
+    const option = document.createElement("option");
+    option.value = hint;
+    hintsList.appendChild(option);
+  }
+  fileField.row.appendChild(hintsList);
+
   const bodyInput = document.createElement("textarea");
   bodyInput.className = "form-textarea";
   bodyInput.rows = 10;
   bodyInput.dataset.field = prefix + ".body";
   bodyInput.value = initial.body;
-  addField("Body", bodyInput);
+  const bodyField = addField("Body", bodyInput);
 
+  const syncKindVisibility = () => {
+    const isFile = kindSelect.value === "file";
+    statusField.row.classList.toggle("hidden", isFile);
+    bodyField.row.classList.toggle("hidden", isFile);
+    fileField.row.classList.toggle("hidden", !isFile);
+    contentTypeDefaultOption.textContent = isFile ? "(by file extension)" : "(server default)";
+  };
+
+  kindSelect.addEventListener("change", syncKindVisibility);
   contentTypeSelect.addEventListener("change", () => {
     syncCustomVisibility();
     syncHeaderFields();
   });
+  syncKindVisibility();
   syncCustomVisibility();
   syncHeaderFields();
 
@@ -1371,13 +1450,15 @@ function responseFields(prefix, initialResponse) {
       if (name === "" && value === "") continue;
       headers.push({ name: name, value: value });
     }
+    const isFile = kindSelect.value === "file";
     const statusText = statusInput.value.trim();
     const delayText = delayInput.value.trim();
     return {
-      status: statusText === "" ? NaN : Number(statusText),
+      status: isFile ? 200 : statusText === "" ? NaN : Number(statusText),
       delay_ms: delayText === "" ? NaN : Number(delayText),
       headers: headers,
-      body: bodyInput.value,
+      body: isFile ? "" : bodyInput.value,
+      file: isFile ? fileInput.value.trim() : "",
     };
   };
 
@@ -1404,7 +1485,11 @@ async function renderResponseTab() {
     panel.textContent = "Select a lease.";
     return;
   }
-  const res = await api("GET", "/api/hooks/leases/" + encodeURIComponent(label));
+  const results = await Promise.all([
+    api("GET", "/api/hooks/leases/" + encodeURIComponent(label)),
+    loadFileHints(),
+  ]);
+  const res = results[0];
   if (seq !== responseSeq || hooksState.selected !== label) return;
   if (!res.ok || !res.data) {
     const err = document.createElement("div");
@@ -1553,7 +1638,11 @@ function renderRoutesArea() {
     const contentTypeEl = document.createElement("span");
     contentTypeEl.className = "route-ct";
     const rawContentType = contentTypeOf(route.response);
-    contentTypeEl.textContent = rawContentType || "(server default)";
+    if (route.response.file) {
+      contentTypeEl.textContent = "file " + route.response.file;
+    } else {
+      contentTypeEl.textContent = rawContentType || "(server default)";
+    }
 
     const editButton = document.createElement("button");
     editButton.type = "button";
