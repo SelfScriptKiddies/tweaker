@@ -801,7 +801,7 @@ function buildBodyView(body, escapes = false) {
   if (body.omitted) {
     const notice = document.createElement("div");
     notice.className = "hooks-empty";
-    notice.textContent = "Body not included. Use Download raw.";
+    notice.textContent = "Body not included. Use Download request body.";
     wrapper.appendChild(notice);
     return wrapper;
   }
