@@ -65,6 +65,7 @@ type HooksConfig struct {
 	HTTPSAddr       string   `yaml:"https_addr"`
 	DNSAddr         string   `yaml:"dns_addr"`
 	SMTPAddr        string   `yaml:"smtp_addr"`
+	SMTPSessions    int      `yaml:"smtp_sessions"`
 	DBPath          string   `yaml:"db_path"`
 	RetentionHours  int      `yaml:"retention_hours"`
 	MaxBodyBytes    int64    `yaml:"max_body_bytes"`
@@ -107,6 +108,7 @@ hooks:
   https_addr: ":443"
   dns_addr: ":53"
   smtp_addr: ":25"
+  smtp_sessions: 64           # concurrent SMTP sessions, the next connection gets 421
   db_path: "./data/hooks.db"
   retention_hours: 168
   max_body_bytes: 1048576    # HTTP request body kept per event
@@ -134,6 +136,7 @@ func Load(path string) (*Config, error) {
 			HTTPSAddr:       ":443",
 			DNSAddr:         ":53",
 			SMTPAddr:        ":25",
+			SMTPSessions:    64,
 			DBPath:          "./data/hooks.db",
 			RetentionHours:  168,
 			MaxBodyBytes:    1 << 20,
@@ -272,6 +275,9 @@ func (c *Config) Validate() error {
 	}
 	if h.MaxBodyBytes <= 0 || h.MaxMessageBytes <= 0 || h.MaxStoreBytes <= 0 {
 		return fmt.Errorf("hooks.max_body_bytes, hooks.max_message_bytes and hooks.max_store_bytes must be positive")
+	}
+	if h.SMTPSessions < 1 || h.SMTPSessions > 1024 {
+		return fmt.Errorf("hooks.smtp_sessions must be between 1 and 1024")
 	}
 	return nil
 }

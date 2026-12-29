@@ -1,0 +1,189 @@
+package hooks
+
+import (
+	"encoding/base64"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func nestedMultipartMessage(levels int) []byte {
+	var b strings.Builder
+	b.WriteString("Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n")
+	for i := 1; i <= levels; i++ {
+		fmt.Fprintf(&b, "--b%d\r\n", i)
+		if i < levels {
+			fmt.Fprintf(&b, "Content-Type: multipart/mixed; boundary=\"b%d\"\r\n\r\n", i+1)
+			continue
+		}
+		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
+		b.WriteString("deep text\r\n")
+	}
+	for i := levels; i >= 1; i-- {
+		fmt.Fprintf(&b, "--b%d--\r\n", i)
+	}
+	return []byte(b.String())
+}
+
+func TestParseMessage(t *testing.T) {
+	t.Run("multipart alternative", func(t *testing.T) {
+		raw := []byte(strings.Join([]string{
+			"From: =?UTF-8?Q?R=C3=A9sum=C3=A9?= <sender@example.com>",
+			"To: =?UTF-8?Q?Jos=C3=A9?= <to@example.com>",
+			"Cc: =?UTF-8?Q?Copie?= <cc@example.com>",
+			"Subject: =?UTF-8?Q?R=C3=A9sum=C3=A9?=",
+			"Date: Mon, 29 Dec 2026 10:00:00 +0000",
+			"Message-ID: <abc123@example.com>",
+			"MIME-Version: 1.0",
+			`Content-Type: multipart/mixed; boundary="outer"`,
+			"",
+			"--outer",
+			`Content-Type: multipart/alternative; boundary="inner"`,
+			"",
+			"--inner",
+			"Content-Type: text/plain; charset=utf-8",
+			"Content-Transfer-Encoding: quoted-printable",
+			"",
+			"Bonjour=20caf=C3=A9",
+			"--inner",
+			"Content-Type: text/html; charset=utf-8",
+			"",
+			"<p>Bonjour</p>",
+			"--inner--",
+			"--outer",
+			"Content-Type: text/plain; charset=utf-8",
+			`Content-Disposition: attachment; filename="report.txt"`,
+			"",
+			"hello world",
+			"--outer--",
+			"",
+		}, "\r\n"))
+
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if got.Subject != "R\xc3\xa9sum\xc3\xa9" {
+			t.Errorf("Subject = %q", got.Subject)
+		}
+		if got.From != "R\xc3\xa9sum\xc3\xa9 <sender@example.com>" {
+			t.Errorf("From = %q", got.From)
+		}
+		if len(got.To) != 1 || got.To[0] != "Jos\xc3\xa9 <to@example.com>" {
+			t.Errorf("To = %v", got.To)
+		}
+		if len(got.Cc) != 1 || got.Cc[0] != "Copie <cc@example.com>" {
+			t.Errorf("Cc = %v", got.Cc)
+		}
+		if got.Date != "Mon, 29 Dec 2026 10:00:00 +0000" {
+			t.Errorf("Date = %q", got.Date)
+		}
+		if got.MessageID != "<abc123@example.com>" {
+			t.Errorf("MessageID = %q", got.MessageID)
+		}
+		if len(got.Parts) != 3 {
+			t.Fatalf("Parts = %+v", got.Parts)
+		}
+		wantParts := []struct {
+			mediaType string
+			filename  string
+			size      int64
+		}{
+			{"text/plain", "", 0},
+			{"text/html", "", 0},
+			{"text/plain", "report.txt", 11},
+		}
+		for i, want := range wantParts {
+			p := got.Parts[i]
+			if p.Type != want.mediaType || p.Filename != want.filename {
+				t.Errorf("part %d = %+v, want type %q filename %q", i, p, want.mediaType, want.filename)
+			}
+			if want.size != 0 && p.Size != want.size {
+				t.Errorf("part %d size = %d, want %d", i, p.Size, want.size)
+			}
+		}
+		if got.Text != "Bonjour caf\xc3\xa9" {
+			t.Errorf("Text = %q", got.Text)
+		}
+	})
+
+	t.Run("unknown charset subject stays raw", func(t *testing.T) {
+		raw := []byte("Subject: =?ISO-8859-1?Q?Caf=E9?=\r\n\r\nbody\r\n")
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if got.Subject != "=?ISO-8859-1?Q?Caf=E9?=" {
+			t.Errorf("Subject = %q", got.Subject)
+		}
+	})
+
+	t.Run("nested multipart three levels deep", func(t *testing.T) {
+		got, err := parseMessage(nestedMultipartMessage(3), 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if got.Text != "deep text" {
+			t.Errorf("Text = %q", got.Text)
+		}
+	})
+
+	t.Run("depth limit", func(t *testing.T) {
+		got, err := parseMessage(nestedMultipartMessage(11), 64<<10)
+		if err == nil || !strings.Contains(err.Error(), "mime depth limit exceeded") {
+			t.Fatalf("parseMessage error = %v, want depth limit", err)
+		}
+		if got != nil && got.Text != "" {
+			t.Errorf("Text = %q, want empty", got.Text)
+		}
+	})
+
+	t.Run("parts limit", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("Content-Type: multipart/mixed; boundary=\"many\"\r\n\r\n")
+		for i := 0; i < 51; i++ {
+			fmt.Fprintf(&b, "--many\r\nContent-Type: text/plain\r\n\r\npart %d\r\n", i)
+		}
+		b.WriteString("--many--\r\n")
+		got, err := parseMessage([]byte(b.String()), 64<<10)
+		if err == nil || !strings.Contains(err.Error(), "mime parts limit exceeded") {
+			t.Fatalf("parseMessage error = %v, want parts limit", err)
+		}
+		if got == nil || len(got.Parts) != 50 {
+			t.Fatalf("Parts = %v, want 50 entries", got)
+		}
+	})
+
+	t.Run("text cut to maxText", func(t *testing.T) {
+		raw := []byte("Content-Type: text/plain\r\n\r\n" + strings.Repeat("a", 200))
+		got, err := parseMessage(raw, 64)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if len(got.Text) != 64 {
+			t.Fatalf("len(Text) = %d, want 64", len(got.Text))
+		}
+	})
+
+	t.Run("not a message", func(t *testing.T) {
+		got, err := parseMessage([]byte("not a message"), 64<<10)
+		if err == nil {
+			t.Fatal("parseMessage accepted a malformed message")
+		}
+		if got != nil {
+			t.Fatalf("parseMessage = %+v, want nil", got)
+		}
+	})
+
+	t.Run("base64 text", func(t *testing.T) {
+		body := base64.StdEncoding.EncodeToString([]byte("base64 text"))
+		raw := []byte("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + body + "\r\n")
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if got.Text != "base64 text" {
+			t.Fatalf("Text = %q", got.Text)
+		}
+	})
+}

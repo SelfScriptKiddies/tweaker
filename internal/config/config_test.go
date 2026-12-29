@@ -20,6 +20,7 @@ func validHooks() HooksConfig {
 		HTTPSAddr:       ":443",
 		DNSAddr:         ":53",
 		SMTPAddr:        ":25",
+		SMTPSessions:    64,
 		DBPath:          "./data/hooks.db",
 		RetentionHours:  168,
 		MaxBodyBytes:    1 << 20,
@@ -38,6 +39,7 @@ func TestLoadFillsHooksDefaults(t *testing.T) {
 		HTTPSAddr:       ":443",
 		DNSAddr:         ":53",
 		SMTPAddr:        ":25",
+		SMTPSessions:    64,
 		DBPath:          "./data/hooks.db",
 		RetentionHours:  168,
 		MaxBodyBytes:    1 << 20,
@@ -118,6 +120,26 @@ func TestValidateRejectsBadHooks(t *testing.T) {
 	}
 }
 
+func TestValidateSMTPSessions(t *testing.T) {
+	for _, n := range []int{0, 1025, -1} {
+		cfg := &Config{Files: FilesConfig{Directory: "./files"}}
+		cfg.Hooks = validHooks()
+		cfg.Hooks.SMTPSessions = n
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "hooks.smtp_sessions must be between 1 and 1024") {
+			t.Errorf("SMTPSessions %d: Validate() = %v, want range error", n, err)
+		}
+	}
+	for _, n := range []int{1, 1024} {
+		cfg := &Config{Files: FilesConfig{Directory: "./files"}}
+		cfg.Hooks = validHooks()
+		cfg.Hooks.SMTPSessions = n
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("SMTPSessions %d: Validate() = %v, want nil", n, err)
+		}
+	}
+}
+
 func TestValidateAcceptsValidHooks(t *testing.T) {
 	cfg := &Config{Files: FilesConfig{Directory: "./files"}}
 	cfg.Hooks = validHooks()
@@ -138,7 +160,7 @@ func TestGenerateWritesHooksSection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "hooks:") || !strings.Contains(string(data), "retention_hours: 168") {
+	if !strings.Contains(string(data), "hooks:") || !strings.Contains(string(data), "retention_hours: 168") || !strings.Contains(string(data), "smtp_sessions: 64") {
 		t.Fatalf("generated config lacks the hooks section:\n%s", data)
 	}
 	if _, err := Load(path); err != nil {

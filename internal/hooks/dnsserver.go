@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SelfScriptKiddies/tweaker/internal/config"
@@ -20,6 +21,9 @@ type DNSServer struct {
 	model *ZoneModel
 	udp   *dns.Server
 	tcp   *dns.Server
+
+	mu      sync.Mutex
+	stopped bool
 }
 
 type dnsAdapter struct {
@@ -75,11 +79,18 @@ func (s *DNSServer) StartOn(pc net.PacketConn, ln net.Listener) error {
 	tcpErr := make(chan error, 1)
 
 	run := func(srv *dns.Server, transport string, started chan struct{}, errCh chan error) {
-		srv.NotifyStartedFunc = func() { close(started) }
+		began := false
+		srv.NotifyStartedFunc = func() {
+			began = true
+			close(started)
+		}
 		err := srv.ActivateAndServe()
 		errCh <- err
 		if err != nil {
 			s.log.Warn("DNS server stopped", zap.String("transport", transport), zap.Error(err))
+			if began {
+				s.svc.SetProto("dns", ProtoState{Enabled: true, Addr: s.cfg.DNSAddr, Status: "failed", Error: err.Error()})
+			}
 		}
 	}
 	go run(udp, "udp", udpStarted, udpErr)
@@ -98,7 +109,11 @@ func (s *DNSServer) StartOn(pc net.PacketConn, ln net.Listener) error {
 	}
 	if err := wait("udp", udpStarted, udpErr); err != nil {
 		pc.Close()
-		ln.Close()
+		if tcpWaitErr := wait("tcp", tcpStarted, tcpErr); tcpWaitErr == nil {
+			tcp.ShutdownContext(context.Background())
+		} else {
+			ln.Close()
+		}
 		return err
 	}
 	if err := wait("tcp", tcpStarted, tcpErr); err != nil {
@@ -112,6 +127,12 @@ func (s *DNSServer) StartOn(pc net.PacketConn, ln net.Listener) error {
 }
 
 func (s *DNSServer) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return nil
+	}
+	s.stopped = true
 	var errs []error
 	if s.udp != nil {
 		errs = append(errs, s.udp.ShutdownContext(ctx))
@@ -119,7 +140,7 @@ func (s *DNSServer) Shutdown(ctx context.Context) error {
 	if s.tcp != nil {
 		errs = append(errs, s.tcp.ShutdownContext(ctx))
 	}
-	s.svc.SetProto("dns", ProtoState{Enabled: s.cfg.DNSAddr != "", Addr: s.cfg.DNSAddr, Status: "down"})
+	s.svc.SetProto("dns", ProtoState{Enabled: true, Addr: s.cfg.DNSAddr, Status: "down"})
 	return errors.Join(errs...)
 }
 

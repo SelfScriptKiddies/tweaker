@@ -2,10 +2,12 @@ package hooks
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -252,5 +254,90 @@ func TestDNSServerStoreFailed(t *testing.T) {
 		if in := exchange(t, addr, "udp", m); in.Rcode != tc.rcode {
 			t.Fatalf("%s = %d, want %d", tc.qname, in.Rcode, tc.rcode)
 		}
+	}
+}
+
+func TestDNSServerShutdownTwice(t *testing.T) {
+	svc := testService(t)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", pc.LocalAddr().String())
+	if err != nil {
+		pc.Close()
+		t.Fatal(err)
+	}
+	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
+	cfg.DNSAddr = pc.LocalAddr().String()
+	srv := NewDNSServer(cfg, svc, zap.NewNop())
+	if err := srv.StartOn(pc, ln); err != nil {
+		pc.Close()
+		ln.Close()
+		t.Fatal(err)
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatalf("first shutdown = %v", err)
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatalf("second shutdown = %v", err)
+	}
+	if st := svc.Proto("dns"); st.Status != "down" || !st.Enabled || st.Addr != cfg.DNSAddr {
+		t.Fatalf("dns proto = %+v", st)
+	}
+}
+
+type failingListener struct {
+	addr   net.Addr
+	fail   chan struct{}
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	select {
+	case <-l.fail:
+		return nil, errors.New("listener died")
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *failingListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *failingListener) Addr() net.Addr { return l.addr }
+
+func TestDNSServerTransportFailure(t *testing.T) {
+	svc := testService(t)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
+	cfg.DNSAddr = pc.LocalAddr().String()
+	ln := &failingListener{
+		addr:   pc.LocalAddr(),
+		fail:   make(chan struct{}),
+		closed: make(chan struct{}),
+	}
+	srv := NewDNSServer(cfg, svc, zap.NewNop())
+	if err := srv.StartOn(pc, ln); err != nil {
+		pc.Close()
+		ln.Close()
+		t.Fatal(err)
+	}
+	close(ln.fail)
+	waitUntil(t, func() bool {
+		return svc.Proto("dns").Status == "failed"
+	})
+	st := svc.Proto("dns")
+	if !st.Enabled || st.Addr != cfg.DNSAddr || st.Error != "listener died" {
+		t.Fatalf("dns proto = %+v", st)
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown = %v", err)
 	}
 }
