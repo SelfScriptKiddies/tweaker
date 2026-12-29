@@ -223,7 +223,7 @@ func (w *bodyWalker) walk(header textproto.MIMEHeader, body io.Reader, depth int
 	}
 	data, size := drainPart(reader, keepMax)
 	w.parsed.Parts = append(w.parsed.Parts, MessagePart{
-		Type:     mediaType,
+		Type:     truncateRunes(mediaType, 256),
 		Filename: filename,
 		Size:     size,
 	})

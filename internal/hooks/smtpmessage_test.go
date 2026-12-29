@@ -270,6 +270,18 @@ func TestParseMessage(t *testing.T) {
 		}
 	})
 
+	t.Run("part type cap", func(t *testing.T) {
+		raw := []byte(foldedHeader("Content-Type", '<', 1<<20) + "\r\nbody\r\n")
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if len(got.Parts) != 1 || len(got.Parts[0].Type) >= 270 ||
+			!strings.HasSuffix(got.Parts[0].Type, truncatedMarker) {
+			t.Fatalf("Parts = %+v", got.Parts)
+		}
+	})
+
 	t.Run("part filename cap", func(t *testing.T) {
 		raw := []byte("Content-Type: text/plain; name=\"" + strings.Repeat("n", 2000) + "\"\r\n\r\nbody\r\n")
 		got, err := parseMessage(raw, 64<<10)
