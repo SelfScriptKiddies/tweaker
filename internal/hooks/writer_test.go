@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -187,34 +188,55 @@ func TestWriterStartTwiceRunsOneConsumer(t *testing.T) {
 	}
 }
 
+type reasonLog struct {
+	mu      sync.Mutex
+	reasons []string
+}
+
+func (r *reasonLog) add(reason string) {
+	r.mu.Lock()
+	r.reasons = append(r.reasons, reason)
+	r.mu.Unlock()
+}
+
+func (r *reasonLog) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.reasons...)
+}
+
 func TestWriterReportsDrops(t *testing.T) {
-	var reasons []string
+	var reasons reasonLog
 	addErr := errors.New("disk full")
 	w := NewWriter(func(Event, []byte) (Event, error) { return Event{}, addErr }, 1,
 		func(reason string, err error) {
-			reasons = append(reasons, reason)
+			reasons.add(reason)
 			if err == nil && reason == "commit failed" {
 				t.Error("commit failed without an error")
 			}
 		})
 	w.Start()
-	for i := 0; i < 50 && len(reasons) == 0; i++ {
+	for i := 0; i < 50 && len(reasons.snapshot()) == 0; i++ {
 		w.SubmitAsync(Event{Lease: "a"}, nil)
 		time.Sleep(10 * time.Millisecond)
 	}
-	if len(reasons) == 0 || reasons[0] != "commit failed" {
-		t.Fatalf("reasons = %v", reasons)
+	if got := reasons.snapshot(); len(got) == 0 || got[0] != "commit failed" {
+		t.Fatalf("reasons = %v", got)
 	}
 	if w.Dropped() < 1 {
 		t.Fatalf("dropped = %d", w.Dropped())
 	}
 
 	cold := NewWriter(func(Event, []byte) (Event, error) { return Event{}, nil }, 1,
-		func(reason string, err error) { reasons = append(reasons, reason) })
+		func(reason string, err error) { reasons.add(reason) })
 	cold.SubmitAsync(Event{Lease: "a"}, nil)
 	cold.SubmitAsync(Event{Lease: "a"}, nil)
-	if reasons[len(reasons)-1] != "queue full" {
-		t.Fatalf("reasons = %v", reasons)
+	got := reasons.snapshot()
+	if got[len(got)-1] != "queue full" {
+		t.Fatalf("reasons = %v", got)
+	}
+	if err := w.Stop(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 

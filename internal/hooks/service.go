@@ -98,8 +98,11 @@ func (s *Service) StoreErr() error {
 
 func (s *Service) cacheLease(l Lease) {
 	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	if s.leases == nil {
+		return
+	}
 	s.leases[l.Label] = l
-	s.leaseMu.Unlock()
 }
 
 func (s *Service) CreateLease(label string) (Lease, error) {
@@ -187,11 +190,18 @@ func (s *Service) Lease(label string) (Lease, error) {
 	if ok {
 		return l, nil
 	}
+	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	if l, ok := s.leases[label]; ok {
+		return l, nil
+	}
 	l, err := s.store.GetLease(label)
 	if err != nil {
 		return Lease{}, err
 	}
-	s.cacheLease(l)
+	if s.leases != nil {
+		s.leases[l.Label] = l
+	}
 	return l, nil
 }
 

@@ -265,6 +265,12 @@ func TestServiceLeaseCache(t *testing.T) {
 	if cached, _ := svc.LookupLease("demo"); cached.CORS || cached.Revision != l.Revision {
 		t.Fatalf("a store write behind the service changed the cache: %+v", cached)
 	}
+	svc.leaseMu.Lock()
+	delete(svc.leases, "demo")
+	svc.leaseMu.Unlock()
+	if refilled, ok := svc.LookupLease("demo"); !ok || refilled.Revision != directSaved.Revision || !refilled.CORS {
+		t.Fatalf("cache refill = %+v %v", refilled, ok)
+	}
 	directSaved.Default.Body = "changed"
 	saved, err := svc.SaveLease(directSaved)
 	if err != nil {
