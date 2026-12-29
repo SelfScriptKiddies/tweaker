@@ -627,6 +627,11 @@ function prependRows(fresh) {
   for (let i = fresh.length - 1; i >= 0; i--) {
     body.insertBefore(renderEventRow(fresh[i]), body.firstChild);
   }
+  if (inboxTabStopId === 0 && body.firstElementChild) {
+    const first = body.firstElementChild;
+    inboxTabStopId = first.dataset.id;
+    first.tabIndex = 0;
+  }
   if (wrap && scrollTop > 0) {
     wrap.scrollTop = scrollTop + (body.offsetHeight - before);
   }
