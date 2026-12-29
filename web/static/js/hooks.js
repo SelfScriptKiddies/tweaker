@@ -1201,7 +1201,7 @@ function showFieldErrors(fields, panel, messageEl) {
   showUnknownFieldErrors(unknown, messageEl);
 }
 
-function responseFields(prefix, initialResponse) {
+function responseFields(prefix, initialResponse, initialKind) {
   const initial = cloneResponse(initialResponse);
   const root = document.createElement("div");
   root.className = "form-grid";
@@ -1254,7 +1254,11 @@ function responseFields(prefix, initialResponse) {
     option.textContent = text;
     kindSelect.appendChild(option);
   }
-  kindSelect.value = initial.file !== "" ? "file" : "text";
+  if (initialKind === "text" || initialKind === "file") {
+    kindSelect.value = initialKind;
+  } else {
+    kindSelect.value = initial.file !== "" ? "file" : "text";
+  }
   addField("Body kind", kindSelect);
 
   const split = splitContentTypeHeaders(initial.headers);
@@ -1619,7 +1623,7 @@ function renderRoutesArea() {
     pathGrid.appendChild(pathField);
     editor.appendChild(pathGrid);
 
-    const fields = responseFields("routes[" + index + "].response", route.response);
+    const fields = responseFields("routes[" + index + "].response", route.response, route.kind);
     responseRouteFields = fields;
     responseRoutePathInput = pathInput;
     editor.appendChild(fields.root);

@@ -559,9 +559,8 @@ func TestCaptureServesFile(t *testing.T) {
 	if events[3].HTTP.Response == nil || events[3].HTTP.Response.File != "hello.txt" || events[3].HTTP.Response.Size != 11 || pairValue(events[3].HTTP.Response.Headers, "X-Extra") != "1" || pairValue(events[3].HTTP.Response.Headers, "Content-Type") != "text/plain; charset=utf-8" {
 		t.Fatalf("file snapshot = %+v", events[3].HTTP.Response)
 	}
-	// newest first: events[0] the denied request, events[1] the /cur request,
-	// events[2] the big range request, events[3] the /h headers request,
-	// then the cases in reverse order: esc, dir, gone, sh, ct, range, head, file
+	// newest first: 0 denied, 1 /cur, 2 big range, 3 /h headers,
+	// then esc, dir, gone, sh, ct, range, head, file at 4 through 11
 	for i, path := range map[int]string{4: "link.txt", 5: "tools", 6: "missing.txt"} {
 		if events[i].HTTP.Response == nil || events[i].HTTP.Response.Status != 404 || events[i].HTTP.Response.File != path || events[i].HTTP.Status != 404 {
 			t.Fatalf("events[%d] = %+v", i, events[i].HTTP)
