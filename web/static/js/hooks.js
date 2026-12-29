@@ -807,7 +807,16 @@ function renderPairs(pairs) {
     const name = document.createElement("td");
     name.textContent = textOf(pair && pair.name);
     const value = document.createElement("td");
-    value.textContent = textOf(pair && pair.value);
+    const raw = pair && pair.value;
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        const line = document.createElement("div");
+        line.textContent = textOf(item);
+        value.appendChild(line);
+      }
+    } else {
+      value.textContent = textOf(raw);
+    }
     tr.appendChild(name);
     tr.appendChild(value);
     table.appendChild(tr);
@@ -861,14 +870,18 @@ function appendRawText(container, text, escapes) {
   }
 }
 
-function buildBodyView(body, escapes = false) {
+function buildBodyView(
+  body,
+  escapes = false,
+  hint = "Body not included. Use Download request body."
+) {
   const wrapper = document.createElement("div");
   wrapper.className = "event-body";
   if (!body) return wrapper;
   if (body.omitted) {
     const notice = document.createElement("div");
     notice.className = "hooks-empty";
-    notice.textContent = "Body not included. Use Download request body.";
+    notice.textContent = hint;
     wrapper.appendChild(notice);
     return wrapper;
   }
@@ -1091,7 +1104,7 @@ function envelopeRawView(detail) {
   for (const rcpt of Array.isArray(smtp.rcpt) ? smtp.rcpt : []) {
     lines.push("RCPT TO:<" + textOf(rcpt) + ">");
   }
-  return buildRawView(lines, document.createElement("div"), showEscapes);
+  return buildRawView(lines, document.createElement("div"), showEscapes, true);
 }
 
 function messageRawView(detail) {
@@ -1101,7 +1114,16 @@ function messageRawView(detail) {
     notice.textContent = "Body not included.";
     return notice;
   }
-  return buildRawView([], buildBodyView(detail.body, showEscapes), showEscapes, false);
+  return buildRawView(
+    [],
+    buildBodyView(
+      detail.body,
+      showEscapes,
+      "Body not included. Use Download message (.eml)."
+    ),
+    showEscapes,
+    false
+  );
 }
 
 function textRawView(detail) {
@@ -1231,10 +1253,7 @@ function renderSMTPEventDetail(detail) {
   const envelopeRows = [
     { name: "HELO", value: smtp.helo },
     { name: "Sender", value: smtp.from },
-    {
-      name: "Recipients",
-      value: Array.isArray(smtp.rcpt) ? smtp.rcpt.join("\n") : smtp.rcpt,
-    },
+    { name: "Recipients", value: smtp.rcpt },
     { name: "TLS", value: smtp.tls ? "yes" : "no" },
     { name: "Size", value: formatSize(smtp.size) },
     { name: "Source", value: peerSource(detail.peer) },
@@ -1325,7 +1344,6 @@ function renderEventDetail(detail) {
     el.appendChild(renderSMTPEventDetail(detail));
   } else {
     const data = detail[proto] || {};
-    el.appendChild(renderPairs([]));
     const pre = document.createElement("pre");
     const summary = detail.summary !== undefined ? detail.summary : data;
     pre.textContent = JSON.stringify(summary, null, 2);
