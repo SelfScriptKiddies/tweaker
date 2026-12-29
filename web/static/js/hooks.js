@@ -1098,8 +1098,14 @@ function answerRawView(detail) {
 function envelopeRawView(detail) {
   const smtp = detail.smtp || {};
   const lines = [];
-  if (smtp.tls) lines.push("STARTTLS");
-  lines.push("EHLO " + textOf(smtp.helo));
+  const ehlo = "EHLO " + textOf(smtp.helo);
+  if (smtp.tls) {
+    lines.push(ehlo);
+    lines.push("STARTTLS");
+    lines.push(ehlo);
+  } else {
+    lines.push(ehlo);
+  }
   lines.push("MAIL FROM:<" + textOf(smtp.from) + ">");
   for (const rcpt of Array.isArray(smtp.rcpt) ? smtp.rcpt : []) {
     lines.push("RCPT TO:<" + textOf(rcpt) + ">");
@@ -1128,7 +1134,10 @@ function messageRawView(detail) {
 
 function textRawView(detail) {
   const parsed = detail.parsed;
-  if (parsed && parsed.text) {
+  if (detail.parse_error || !parsed) {
+    return document.createDocumentFragment();
+  }
+  if (parsed.text) {
     return buildRawView(
       [],
       buildBodyView({ data: parsed.text }, showEscapes),
@@ -1250,9 +1259,10 @@ function renderSMTPEventDetail(detail) {
   const parsed = detail.parsed || null;
   const fragment = document.createDocumentFragment();
 
+  const sender = textOf(smtp.from) === "" ? "<>" : smtp.from;
   const envelopeRows = [
     { name: "HELO", value: smtp.helo },
-    { name: "Sender", value: smtp.from },
+    { name: "Sender", value: sender },
     { name: "Recipients", value: smtp.rcpt },
     { name: "TLS", value: smtp.tls ? "yes" : "no" },
     { name: "Size", value: formatSize(smtp.size) },
