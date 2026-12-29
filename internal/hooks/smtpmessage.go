@@ -58,7 +58,7 @@ func parseMessage(raw []byte, maxText int64) (*ParsedMessage, error) {
 	header := textproto.MIMEHeader(msg.Header)
 	parsed := &ParsedMessage{
 		Subject:   truncateRunes(decodeHeader(dec, header.Get("Subject")), maxSubjectBytes),
-		From:      decodeHeader(dec, header.Get("From")),
+		From:      truncateRunes(decodeHeader(dec, header.Get("From")), 1024),
 		To:        decodeHeaders(dec, header.Values("To"), maxAddressEntries),
 		Cc:        decodeHeaders(dec, header.Values("Cc"), maxAddressEntries),
 		Date:      truncateRunes(header.Get("Date"), 1024),
@@ -172,7 +172,7 @@ func decodeHeaders(dec *mime.WordDecoder, values []string, max int) []string {
 	}
 	out := make([]string, 0, len(values))
 	for _, value := range values {
-		out = append(out, decodeHeader(dec, value))
+		out = append(out, truncateRunes(decodeHeader(dec, value), 512))
 	}
 	return out
 }
@@ -215,7 +215,7 @@ func (w *bodyWalker) walk(header textproto.MIMEHeader, body io.Reader, depth int
 		return errMIMEPartsLimit
 	}
 	reader := leafReader(header.Get("Content-Transfer-Encoding"), body, fromPart)
-	filename := partFilename(header, params)
+	filename := truncateRunes(partFilename(header, params), 1024)
 	capture := !w.haveText && mediaType == "text/plain" && filename == ""
 	var keepMax int64
 	if capture {

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -21,6 +22,10 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
+
+type errorReader struct{}
+
+func (errorReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
 
 func foldedHeader(name string, fill byte, total int) string {
 	var b strings.Builder
@@ -746,20 +751,107 @@ func TestSMTPServerCapsStoredHeaders(t *testing.T) {
 		t.Fatalf("events = %+v", events)
 	}
 	smtpEvent := events[0].SMTP
-	if len(smtpEvent.Headers) != maxStoredHeaders {
-		t.Fatalf("headers = %d, want %d", len(smtpEvent.Headers), maxStoredHeaders)
+	if len(smtpEvent.Headers) != 2+maxStoredHeadersPerName {
+		t.Fatalf("headers = %d, want %d", len(smtpEvent.Headers), 2+maxStoredHeadersPerName)
 	}
 	for _, h := range smtpEvent.Headers {
-		if len(h.Value) > maxHeaderBytes+len(truncatedMarker) {
+		if len(h.Value) > maxStoredHeaderBytes+len(truncatedMarker) {
 			t.Fatalf("header %s value len = %d", h.Name, len(h.Value))
 		}
 	}
 	subject := pairValue(smtpEvent.Headers, "Subject")
-	if len(subject) != maxHeaderBytes+len(truncatedMarker) || !strings.HasSuffix(subject, truncatedMarker) {
+	if len(subject) != maxStoredHeaderBytes+len(truncatedMarker) || !strings.HasSuffix(subject, truncatedMarker) {
 		t.Fatalf("stored subject header len = %d, tail = %q", len(subject), subject[len(subject)-len(truncatedMarker):])
 	}
 	if len(smtpEvent.Subject) >= 320 || !strings.HasSuffix(smtpEvent.Subject, truncatedMarker) {
 		t.Fatalf("summary subject len = %d, value = %q", len(smtpEvent.Subject), smtpEvent.Subject)
+	}
+}
+
+func TestSMTPServerStoredHeaderEscaping(t *testing.T) {
+	svc := testService(t)
+	if _, err := svc.CreateLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	addr := startSMTPServer(t, svc, nil)
+	var b strings.Builder
+	b.WriteString(foldedHeader("Subject", '<', 1<<20))
+	for i := 0; i < 40; i++ {
+		b.WriteString("To: " + strings.Repeat("<", 1500) + "\r\n")
+	}
+	b.WriteString("\r\nbody\r\n")
+	rcptErrors, dataErr := sendMail(t, addr, "mail.target.example", "sender@example.org",
+		[]string{"qa@demo.hooks.example.com"}, []byte(b.String()))
+	if len(rcptErrors) != 0 || dataErr != nil {
+		t.Fatalf("send = %v, %v", rcptErrors, dataErr)
+	}
+	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1", len(events))
+	}
+	stored, _, err := svc.Store().GetEvent(events[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) >= 64<<10 {
+		t.Fatalf("stored event = %d bytes, want under 64 KiB", len(encoded))
+	}
+}
+
+func TestSMTPServerStoresHeaderNamesWithinCap(t *testing.T) {
+	svc := testService(t)
+	if _, err := svc.CreateLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	addr := startSMTPServer(t, svc, nil)
+	var b strings.Builder
+	b.WriteString("Subject: names\r\nFrom: sender@example.org\r\n")
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&b, "To: user%d@example.com\r\n", i)
+	}
+	b.WriteString("Cc: copy@example.com\r\n")
+	b.WriteString("Date: Tue, 29 Dec 2026 12:00:00 +0000\r\n")
+	b.WriteString("Message-ID: <msg@example.com>\r\n\r\nbody\r\n")
+	rcptErrors, dataErr := sendMail(t, addr, "mail.target.example", "sender@example.org",
+		[]string{"qa@demo.hooks.example.com"}, []byte(b.String()))
+	if len(rcptErrors) != 0 || dataErr != nil {
+		t.Fatalf("send = %v, %v", rcptErrors, dataErr)
+	}
+	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	if len(events) != 1 || events[0].SMTP == nil {
+		t.Fatalf("events = %+v", events)
+	}
+	headers := events[0].SMTP.Headers
+	toCount := 0
+	for _, h := range headers {
+		if h.Name == "To" {
+			toCount++
+		}
+	}
+	if toCount != maxStoredHeadersPerName {
+		t.Fatalf("To pairs = %d, want %d", toCount, maxStoredHeadersPerName)
+	}
+	if got := pairValue(headers, "Date"); got != "Tue, 29 Dec 2026 12:00:00 +0000" {
+		t.Fatalf("Date = %q", got)
+	}
+	if got := pairValue(headers, "Message-ID"); got != "<msg@example.com>" {
+		t.Fatalf("Message-ID = %q", got)
+	}
+	if got := pairValue(headers, "Cc"); got != "copy@example.com" {
+		t.Fatalf("Cc = %q", got)
+	}
+}
+
+func TestSMTPServerDataReadFailure(t *testing.T) {
+	srv := NewSMTPServer(testHooksConfig(""), nil, zap.NewNop(), nil)
+	s := &smtpSession{srv: srv, lease: "demo"}
+	smtpErr := smtpCode(t, s.Data(errorReader{}), 451)
+	if smtpErr.EnhancedCode != (smtp.EnhancedCode{4, 3, 1}) {
+		t.Fatalf("read failure enhanced code = %v", smtpErr.EnhancedCode)
 	}
 }
 
@@ -987,9 +1079,6 @@ func TestSMTPServerShutdownIdleConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if err := c.Hello("idle.example"); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {

@@ -230,12 +230,17 @@ func TestParseMessage(t *testing.T) {
 
 	t.Run("header caps", func(t *testing.T) {
 		var b strings.Builder
+		b.WriteString("From: " + strings.Repeat("f", 2000) + "\r\n")
 		b.WriteString("Date: " + strings.Repeat("d", 2000) + "\r\n")
 		b.WriteString("Message-ID: <" + strings.Repeat("m", 2000) + ">\r\n")
 		b.WriteString("Subject: " + strings.Repeat("s", 2000) + "\r\n")
-		for i := 0; i < 60; i++ {
-			fmt.Fprintf(&b, "To: user%d@example.com\r\n", i)
+		b.WriteString("To: " + strings.Repeat("t", 2000) + "\r\n")
+		b.WriteString("Cc: " + strings.Repeat("c", 2000) + "\r\n")
+		for i := 0; i < 59; i++ {
 			fmt.Fprintf(&b, "Cc: cc%d@example.com\r\n", i)
+		}
+		for i := 0; i < 59; i++ {
+			fmt.Fprintf(&b, "To: user%d@example.com\r\n", i)
 		}
 		b.WriteString("\r\nbody\r\n")
 		got, err := parseMessage([]byte(b.String()), 64<<10)
@@ -245,6 +250,15 @@ func TestParseMessage(t *testing.T) {
 		if len(got.To) != maxAddressEntries || len(got.Cc) != maxAddressEntries {
 			t.Fatalf("To = %d, Cc = %d, want %d each", len(got.To), len(got.Cc), maxAddressEntries)
 		}
+		if len(got.From) >= 1040 || !strings.HasSuffix(got.From, truncatedMarker) {
+			t.Fatalf("From len = %d", len(got.From))
+		}
+		if len(got.To[0]) >= 530 || !strings.HasSuffix(got.To[0], truncatedMarker) {
+			t.Fatalf("first To len = %d", len(got.To[0]))
+		}
+		if len(got.Cc[0]) >= 530 || !strings.HasSuffix(got.Cc[0], truncatedMarker) {
+			t.Fatalf("first Cc len = %d", len(got.Cc[0]))
+		}
 		if len(got.Date) >= 1100 || !strings.HasSuffix(got.Date, truncatedMarker) {
 			t.Fatalf("Date len = %d, tail = %q", len(got.Date), got.Date[len(got.Date)-len(truncatedMarker):])
 		}
@@ -253,6 +267,18 @@ func TestParseMessage(t *testing.T) {
 		}
 		if len(got.Subject) >= 320 || !strings.HasSuffix(got.Subject, truncatedMarker) {
 			t.Fatalf("Subject len = %d", len(got.Subject))
+		}
+	})
+
+	t.Run("part filename cap", func(t *testing.T) {
+		raw := []byte("Content-Type: text/plain; name=\"" + strings.Repeat("n", 2000) + "\"\r\n\r\nbody\r\n")
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if len(got.Parts) != 1 || len(got.Parts[0].Filename) >= 1040 ||
+			!strings.HasSuffix(got.Parts[0].Filename, truncatedMarker) {
+			t.Fatalf("Parts = %+v", got.Parts)
 		}
 	})
 

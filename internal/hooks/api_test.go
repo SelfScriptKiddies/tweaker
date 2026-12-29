@@ -564,6 +564,41 @@ func TestSMTPEventDetailCapped(t *testing.T) {
 	}
 }
 
+func TestSMTPEventDetailCapsParsedFields(t *testing.T) {
+	svc, mux := newTestAPI(t)
+	call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "demo"}`)
+	raw := []byte("From: " + strings.Repeat("f", 1<<20) +
+		"\r\nTo: " + strings.Repeat("t", 1<<20) +
+		"\r\nSubject: caps\r\nContent-Type: text/plain; name=\"" + strings.Repeat("n", 1<<20) +
+		"\"\r\n\r\nbody\r\n")
+	event, err := svc.Record(context.Background(), Event{Lease: "demo", Proto: ProtoSMTP, SMTP: &SMTPEvent{}}, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := call(t, mux, http.MethodGet, fmt.Sprintf("/api/hooks/events/%d", event.ID), "")
+	if w.Code != 200 {
+		t.Fatalf("detail = %d %s", w.Code, w.Body.String())
+	}
+	if len(w.Body.Bytes()) >= 256<<10 {
+		t.Fatalf("detail answer = %d bytes, want under 256 KiB", len(w.Body.Bytes()))
+	}
+	var detail EventDetail
+	decode(t, w, &detail)
+	if detail.Parsed == nil {
+		t.Fatalf("detail = %+v", detail)
+	}
+	if len(detail.Parsed.From) >= 1040 || !strings.HasSuffix(detail.Parsed.From, truncatedMarker) {
+		t.Fatalf("from len = %d", len(detail.Parsed.From))
+	}
+	if len(detail.Parsed.To) != 1 || len(detail.Parsed.To[0]) >= 530 || !strings.HasSuffix(detail.Parsed.To[0], truncatedMarker) {
+		t.Fatalf("to = %+v", detail.Parsed.To)
+	}
+	if len(detail.Parsed.Parts) != 1 || len(detail.Parsed.Parts[0].Filename) >= 1040 ||
+		!strings.HasSuffix(detail.Parsed.Parts[0].Filename, truncatedMarker) {
+		t.Fatalf("parts = %+v", detail.Parsed.Parts)
+	}
+}
+
 func TestAPIGuards(t *testing.T) {
 	_, mux := newTestAPI(t)
 	call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "demo"}`)

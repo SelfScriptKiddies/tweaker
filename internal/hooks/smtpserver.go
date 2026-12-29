@@ -21,6 +21,8 @@ import (
 )
 
 const maxStoredHeaders = 32
+const maxStoredHeaderBytes = 1024
+const maxStoredHeadersPerName = 8
 
 type SMTPServer struct {
 	cfg        config.HooksConfig
@@ -34,8 +36,45 @@ type SMTPServer struct {
 	ln       net.Listener
 	stopping bool
 	stopped  bool
-	conns    map[*smtp.Conn]struct{}
+	conns    map[net.Conn]struct{}
 	rejected int64
+}
+
+type trackingListener struct {
+	net.Listener
+	srv *SMTPServer
+}
+
+func (l *trackingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.srv.mu.Lock()
+	if l.srv.stopping {
+		l.srv.mu.Unlock()
+		conn.Close()
+		return nil, net.ErrClosed
+	}
+	tracked := &trackedConn{Conn: conn, srv: l.srv}
+	l.srv.conns[tracked] = struct{}{}
+	l.srv.mu.Unlock()
+	return tracked, nil
+}
+
+type trackedConn struct {
+	net.Conn
+	srv  *SMTPServer
+	once sync.Once
+}
+
+func (c *trackedConn) Close() error {
+	c.once.Do(func() {
+		c.srv.mu.Lock()
+		delete(c.srv.conns, c)
+		c.srv.mu.Unlock()
+	})
+	return c.Conn.Close()
 }
 
 type smtpLogAdapter struct {
@@ -63,7 +102,7 @@ func NewSMTPServer(cfg config.HooksConfig, svc *Service, log *zap.Logger, tlsCon
 		log:        log,
 		sessions:   make(chan struct{}, cfg.SMTPSessions),
 		rejectWarn: newWarnLimiter(time.Minute),
-		conns:      make(map[*smtp.Conn]struct{}),
+		conns:      make(map[net.Conn]struct{}),
 	}
 	srv := smtp.NewServer(s)
 	srv.Domain = "mx." + cfg.Domain
@@ -99,10 +138,11 @@ func (s *SMTPServer) StartOn(ln net.Listener) error {
 		ln.Close()
 		return errors.New("smtp server is stopped")
 	}
-	s.ln = ln
+	wrapped := &trackingListener{Listener: ln, srv: s}
+	s.ln = wrapped
 	s.mu.Unlock()
 	go func() {
-		err := s.srv.Serve(ln)
+		err := s.srv.Serve(wrapped)
 		if err == nil {
 			return
 		}
@@ -127,7 +167,7 @@ func (s *SMTPServer) Shutdown(ctx context.Context) error {
 	s.stopped = true
 	s.stopping = true
 	ln := s.ln
-	conns := make([]*smtp.Conn, 0, len(s.conns))
+	conns := make([]net.Conn, 0, len(s.conns))
 	for c := range s.conns {
 		conns = append(conns, c)
 	}
@@ -137,9 +177,7 @@ func (s *SMTPServer) Shutdown(ctx context.Context) error {
 		ln.Close()
 	}
 	for _, c := range conns {
-		if c != nil && c.Conn() != nil {
-			_ = c.Conn().Close()
-		}
+		_ = c.Close()
 	}
 	err := s.srv.Shutdown(ctx)
 	if errors.Is(err, smtp.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
@@ -180,7 +218,6 @@ func (s *SMTPServer) NewSession(c *smtp.Conn) (smtp.Session, error) {
 		c.Reject()
 		return nil, errors.New("smtp server is stopping")
 	}
-	s.conns[c] = struct{}{}
 	s.mu.Unlock()
 	_, isTLS := c.TLSConnectionState()
 	return &smtpSession{
@@ -211,12 +248,7 @@ func (s *smtpSession) Reset() {
 }
 
 func (s *smtpSession) Logout() error {
-	s.releaseOnce.Do(func() {
-		<-s.srv.sessions
-		s.srv.mu.Lock()
-		delete(s.srv.conns, s.conn)
-		s.srv.mu.Unlock()
-	})
+	s.releaseOnce.Do(func() { <-s.srv.sessions })
 	return nil
 }
 
@@ -271,7 +303,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 		return &smtp.SMTPError{Code: 500, EnhancedCode: smtp.EnhancedCode{5, 5, 2}, Message: "line too long"}
 	}
 	if err != nil {
-		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 5, 1}, Message: "temporary failure"}
+		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 1}, Message: "temporary failure"}
 	}
 
 	var subject string
@@ -279,11 +311,13 @@ func (s *smtpSession) Data(r io.Reader) error {
 	if msg, err := mail.ReadMessage(bytes.NewReader(data)); err == nil {
 		header := textproto.MIMEHeader(msg.Header)
 		for _, name := range []string{"Subject", "From", "To", "Cc", "Date", "Message-ID"} {
+			stored := 0
 			for _, value := range header.Values(name) {
-				if len(headers) >= maxStoredHeaders {
+				if stored >= maxStoredHeadersPerName || len(headers) >= maxStoredHeaders {
 					break
 				}
-				headers = append(headers, Pair{Name: name, Value: truncateRunes(value, maxHeaderBytes)})
+				headers = append(headers, Pair{Name: name, Value: truncateRunes(value, maxStoredHeaderBytes)})
+				stored++
 			}
 			if len(headers) >= maxStoredHeaders {
 				break
