@@ -206,10 +206,10 @@ func validFilePath(p string) bool {
 			return false
 		}
 	}
-	if filepath.Clean(p) != p {
+	if p == "." || filepath.Clean(p) != p {
 		return false
 	}
-	return !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "..")
+	return !strings.HasPrefix(p, "/") && p != ".." && !strings.HasPrefix(p, "../")
 }
 
 func isJSONContentType(value string) bool {

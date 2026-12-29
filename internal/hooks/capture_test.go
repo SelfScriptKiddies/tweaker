@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -389,6 +390,8 @@ func TestCaptureRecordsResponseSnapshot(t *testing.T) {
 	l.Routes = []Route{
 		{Path: "/json", Response: Response{Status: 201, Headers: []Header{{Name: "Content-Type", Value: "application/json"}}, Body: `{"id":42}`}},
 		{Path: "/big", Response: Response{Status: 200, Body: strings.Repeat("x", 5000)}},
+		{Path: "/cap", Response: Response{Status: 200, Body: strings.Repeat("c", 4096)}},
+		{Path: "/over", Response: Response{Status: 200, Body: strings.Repeat("d", 4097)}},
 	}
 	l = captureLease(t, svc, l)
 	c := NewCapture(svc, 1<<20, 512, "")
@@ -397,7 +400,8 @@ func TestCaptureRecordsResponseSnapshot(t *testing.T) {
 	r := captureRequest("GET", "/anything", nil, l)
 	r.Header.Set("Origin", "https://other.example")
 	c.ServeHTTP(w, r)
-	c.ServeHTTP(httptest.NewRecorder(), captureRequest("POST", "/json", nil, l))
+	jsonW := httptest.NewRecorder()
+	c.ServeHTTP(jsonW, captureRequest("POST", "/json", nil, l))
 	c.ServeHTTP(httptest.NewRecorder(), captureRequest("GET", "/big", nil, l))
 	w = httptest.NewRecorder()
 	r = captureRequest("OPTIONS", "/json", nil, l)
@@ -408,12 +412,14 @@ func TestCaptureRecordsResponseSnapshot(t *testing.T) {
 		t.Fatalf("preflight = %d %q", w.Code, w.Body.String())
 	}
 	NewCapture(svc, 4, 512, "").ServeHTTP(httptest.NewRecorder(), captureRequest("POST", "/big", strings.NewReader("12345"), l))
+	c.ServeHTTP(httptest.NewRecorder(), captureRequest("GET", "/cap", nil, l))
+	c.ServeHTTP(httptest.NewRecorder(), captureRequest("GET", "/over", nil, l))
 
 	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
-	if len(events) != 5 {
-		t.Fatalf("events = %d, want 5", len(events))
+	if len(events) != 7 {
+		t.Fatalf("events = %d, want 7", len(events))
 	}
-	truncated, preflight, big, json, plain := events[0].HTTP, events[1].HTTP, events[2].HTTP, events[3].HTTP, events[4].HTTP
+	over, exact, truncated, preflight, big, json, plain := events[0].HTTP, events[1].HTTP, events[2].HTTP, events[3].HTTP, events[4].HTTP, events[5].HTTP, events[6].HTTP
 	if plain.Response == nil || plain.Response.Status != 200 || plain.Response.Size != 0 || plain.Response.Body != "" {
 		t.Fatalf("plain snapshot = %+v", plain.Response)
 	}
@@ -430,8 +436,17 @@ func TestCaptureRecordsResponseSnapshot(t *testing.T) {
 	if pairValue(json.Response.Headers, "Content-Type") != "application/json" || pairValue(json.Response.Headers, "Access-Control-Allow-Origin") != "*" {
 		t.Fatalf("json headers = %+v", json.Response.Headers)
 	}
+	if got := sortedPairs(jsonW.Header()); !reflect.DeepEqual(got, json.Response.Headers) {
+		t.Fatalf("json recorder headers = %+v, snapshot = %+v", got, json.Response.Headers)
+	}
 	if big.Response.Size != 5000 || !big.Response.Truncated || len(big.Response.Body) != 4096 {
 		t.Fatalf("big snapshot = size %d truncated %v body %d", big.Response.Size, big.Response.Truncated, len(big.Response.Body))
+	}
+	if exact.Response.Size != 4096 || exact.Response.Truncated || len(exact.Response.Body) != 4096 {
+		t.Fatalf("exact snapshot = size %d truncated %v body %d", exact.Response.Size, exact.Response.Truncated, len(exact.Response.Body))
+	}
+	if over.Response.Size != 4097 || !over.Response.Truncated || len(over.Response.Body) != 4096 {
+		t.Fatalf("over snapshot = size %d truncated %v body %d", over.Response.Size, over.Response.Truncated, len(over.Response.Body))
 	}
 	if preflight.Response.Status != 204 || preflight.Response.Body != "" || pairValue(preflight.Response.Headers, "Access-Control-Allow-Methods") != "POST" || pairValue(preflight.Response.Headers, "Access-Control-Allow-Headers") != "*" || pairValue(preflight.Response.Headers, "Access-Control-Max-Age") != "600" {
 		t.Fatalf("preflight snapshot = %+v", preflight.Response)
@@ -444,8 +459,10 @@ func TestCaptureRecordsResponseSnapshot(t *testing.T) {
 func TestCaptureServesFile(t *testing.T) {
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "hello.txt"), []byte("hello file\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "denied.txt"), []byte("secret\n"), 0o000)
 	os.Mkdir(filepath.Join(root, "tools"), 0o755)
 	os.WriteFile(filepath.Join(root, "tools", "run.sh"), []byte("#!/bin/sh\n"), 0o644)
+	os.Symlink("tools", filepath.Join(root, "current"))
 	outside := filepath.Join(t.TempDir(), "secret.txt")
 	os.WriteFile(outside, []byte("secret"), 0o644)
 	os.Symlink(outside, filepath.Join(root, "link.txt"))
@@ -463,6 +480,8 @@ func TestCaptureServesFile(t *testing.T) {
 		{Path: "/dir", Response: Response{Status: 200, File: "tools"}},
 		{Path: "/esc", Response: Response{Status: 200, File: "link.txt"}},
 		{Path: "/big", Response: Response{Status: 200, File: "big.bin"}},
+		{Path: "/cur", Response: Response{Status: 200, File: "current/run.sh"}},
+		{Path: "/denied", Response: Response{Status: 200, File: "denied.txt"}},
 	}
 	l = captureLease(t, svc, l)
 	c := NewCapture(svc, 1<<20, 512, root)
@@ -513,23 +532,43 @@ func TestCaptureServesFile(t *testing.T) {
 		t.Fatalf("big range = %d %d bytes", w.Code, len(w.Body.String()))
 	}
 
+	w = httptest.NewRecorder()
+	c.ServeHTTP(w, captureRequest("GET", "/cur", nil, l))
+	if w.Code != 200 || w.Body.String() != "#!/bin/sh\n" {
+		t.Fatalf("cur = %d %q", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	c.ServeHTTP(w, captureRequest("GET", "/denied", nil, l))
+	if os.Geteuid() != 0 && (w.Code != 404 || w.Body.String() != "file not found\n") {
+		t.Fatalf("denied = %d %q", w.Code, w.Body.String())
+	}
+
 	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
-	// newest first: the big range request, the /h headers request, then the cases in reverse order
-	if events[0].HTTP.Response == nil || events[0].HTTP.Response.File != "big.bin" || events[0].HTTP.Response.Size != len(big) || events[0].HTTP.Response.Body != "" {
-		t.Fatalf("big snapshot = %+v", events[0].HTTP.Response)
+	if os.Geteuid() != 0 {
+		if events[0].HTTP.Response == nil || events[0].HTTP.Response.Status != 404 || events[0].HTTP.Response.File != "denied.txt" || events[0].HTTP.Status != 404 {
+			t.Fatalf("denied snapshot = %+v", events[0].HTTP)
+		}
 	}
-	if events[1].HTTP.Response == nil || events[1].HTTP.Response.File != "hello.txt" || events[1].HTTP.Response.Size != 11 || pairValue(events[1].HTTP.Response.Headers, "X-Extra") != "1" || pairValue(events[1].HTTP.Response.Headers, "Content-Type") != "text/plain; charset=utf-8" {
-		t.Fatalf("file snapshot = %+v", events[1].HTTP.Response)
+	if events[1].HTTP.Response == nil || events[1].HTTP.Response.Status != 200 || events[1].HTTP.Response.File != "current/run.sh" || events[1].HTTP.Status != 200 {
+		t.Fatalf("current snapshot = %+v", events[1].HTTP)
 	}
-	// newest first: events[0] the big range request, events[1] the /h headers request,
+	if events[2].HTTP.Response == nil || events[2].HTTP.Response.File != "big.bin" || events[2].HTTP.Response.Size != len(big) || events[2].HTTP.Response.Body != "" {
+		t.Fatalf("big snapshot = %+v", events[2].HTTP.Response)
+	}
+	if events[3].HTTP.Response == nil || events[3].HTTP.Response.File != "hello.txt" || events[3].HTTP.Response.Size != 11 || pairValue(events[3].HTTP.Response.Headers, "X-Extra") != "1" || pairValue(events[3].HTTP.Response.Headers, "Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("file snapshot = %+v", events[3].HTTP.Response)
+	}
+	// newest first: events[0] the denied request, events[1] the /cur request,
+	// events[2] the big range request, events[3] the /h headers request,
 	// then the cases in reverse order: esc, dir, gone, sh, ct, range, head, file
-	for i, path := range map[int]string{2: "link.txt", 3: "tools", 4: "missing.txt"} {
+	for i, path := range map[int]string{4: "link.txt", 5: "tools", 6: "missing.txt"} {
 		if events[i].HTTP.Response == nil || events[i].HTTP.Response.Status != 404 || events[i].HTTP.Response.File != path || events[i].HTTP.Status != 404 {
 			t.Fatalf("events[%d] = %+v", i, events[i].HTTP)
 		}
 	}
-	if events[5].HTTP.Response.File != "tools/run.sh" || events[6].HTTP.Response.File != "hello.txt" || pairValue(events[6].HTTP.Response.Headers, "Content-Type") != "application/json" {
-		t.Fatalf("nested and configured-type snapshots = %+v, %+v", events[5].HTTP.Response, events[6].HTTP.Response)
+	if events[7].HTTP.Response.File != "tools/run.sh" || events[8].HTTP.Response.File != "hello.txt" || pairValue(events[8].HTTP.Response.Headers, "Content-Type") != "application/json" {
+		t.Fatalf("nested and configured-type snapshots = %+v, %+v", events[7].HTTP.Response, events[8].HTTP.Response)
 	}
 }
 
@@ -542,6 +581,76 @@ func TestCaptureFileWithoutRoot(t *testing.T) {
 	NewCapture(svc, 1<<20, 512, "").ServeHTTP(w, captureRequest("GET", "/", nil, l))
 	if w.Code != 404 || w.Body.String() != "file not found\n" {
 		t.Fatalf("without root = %d %q", w.Code, w.Body.String())
+	}
+}
+
+type deadlineRecorder struct {
+	header    http.Header
+	status    int
+	body      bytes.Buffer
+	deadlines []time.Time
+}
+
+func (w *deadlineRecorder) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *deadlineRecorder) WriteHeader(status int) {
+	w.status = status
+}
+
+func (w *deadlineRecorder) Write(p []byte) (int, error) {
+	return w.body.Write(p)
+}
+
+func (w *deadlineRecorder) SetWriteDeadline(t time.Time) error {
+	w.deadlines = append(w.deadlines, t)
+	return nil
+}
+
+func TestIdleDeadlineWriter(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "big.bin")
+	if err := os.WriteFile(path, make([]byte, 100<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &plannedResponse{
+		status:  http.StatusOK,
+		header:  make(http.Header),
+		file:    "big.bin",
+		src:     f,
+		modTime: info.ModTime(),
+		size:    int(info.Size()),
+	}
+	clock := time.Unix(1700000000, 0)
+	p.now = func() time.Time {
+		clock = clock.Add(65 * time.Second)
+		return clock
+	}
+
+	w := &deadlineRecorder{}
+	r := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	p.write(r.Context(), w, r)
+	p.close()
+
+	if len(w.deadlines) < 2 {
+		t.Fatalf("deadline calls = %d, want at least 2", len(w.deadlines))
+	}
+	for i := 1; i < len(w.deadlines); i++ {
+		if diff := w.deadlines[i].Sub(w.deadlines[i-1]); diff != 65*time.Second {
+			t.Fatalf("deadline %d is %v after the previous, want 65s", i, diff)
+		}
 	}
 }
 

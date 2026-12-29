@@ -95,6 +95,7 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	resp, route := selectResponse(l, r.URL.EscapedPath())
 	plan := c.planResponse(r, resp, l.CORS, truncated)
+	defer plan.close()
 
 	e := Event{
 		Lease: l.Label,
@@ -121,13 +122,11 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
 	defer cancel()
 	if _, err := c.svc.Record(ctx, e, body); err != nil {
-		plan.close()
 		c.log.Error("hooks capture record failed", zap.Error(err))
 		writeError(w, http.StatusServiceUnavailable, "service unavailable", l.CORS)
 		return
 	}
 	plan.write(r.Context(), w, r)
-	plan.close()
 }
 
 func selectResponse(l Lease, escapedPath string) (Response, string) {
@@ -218,6 +217,7 @@ type plannedResponse struct {
 	file          string
 	src           *os.File
 	modTime       time.Time
+	now           func() time.Time
 }
 
 func (p *plannedResponse) close() {
@@ -331,6 +331,9 @@ func (c *Capture) planFileResponse(resp Response, h http.Header, cors bool) *pla
 	}
 	src, info, err := c.openResponseFile(resp.File)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			c.log.Warn("hooks file response unavailable", zap.String("path", resp.File), zap.Error(err))
+		}
 		const msg = "file not found\n"
 		eh := make(http.Header)
 		eh.Set("Content-Type", "text/plain; charset=utf-8")
@@ -369,6 +372,12 @@ func (p *plannedResponse) write(ctx context.Context, w http.ResponseWriter, r *h
 		h[name] = append([]string(nil), values...)
 	}
 	if p.src != nil {
+		w = &idleDeadlineWriter{
+			ResponseWriter: w,
+			rc:             http.NewResponseController(w),
+			idle:           65 * time.Second,
+			now:            p.now,
+		}
 		http.ServeContent(w, r, filepath.Base(p.file), p.modTime, p.src)
 		return
 	}
@@ -392,4 +401,24 @@ func (p *plannedResponse) snapshot() *HTTPResponse {
 
 func bodyless(status int) bool {
 	return (status >= 100 && status < 200) || status == http.StatusNoContent || status == http.StatusNotModified
+}
+
+type idleDeadlineWriter struct {
+	http.ResponseWriter
+	rc   *http.ResponseController
+	idle time.Duration
+	now  func() time.Time
+}
+
+func (w *idleDeadlineWriter) Write(p []byte) (int, error) {
+	now := w.now
+	if now == nil {
+		now = time.Now
+	}
+	_ = w.rc.SetWriteDeadline(now().Add(w.idle))
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *idleDeadlineWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
