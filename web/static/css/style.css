@@ -795,6 +795,11 @@ body {
   color: #000;
   border: 1px solid #000;
 }
+.proto-pill.off {
+  background: #f0f0f0;
+  color: #888;
+  border-color: #ccc;
+}
 .lease-header {
   display: flex;
   align-items: center;

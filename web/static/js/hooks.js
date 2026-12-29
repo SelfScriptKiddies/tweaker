@@ -32,6 +32,7 @@ let leaseHeaderSeq = 0;
 let inboxLoads = 0;
 let inboxPollRunning = false;
 let inboxTicks = 0;
+let inboxTabStopId = 0;
 let showEscapes = false;
 
 let responseSeq = 0;
@@ -183,11 +184,16 @@ function renderStatusLine() {
   for (const name of ["https", "http", "dns", "smtp"]) {
     const proto = st.protocols ? st.protocols[name] : null;
     if (!proto) continue;
-    const raw = proto.status;
-    const status = raw === "up" || raw === "down" || raw === "failed" ? raw : "down";
     const pill = document.createElement("span");
-    pill.className = "proto-pill " + status;
-    pill.textContent = name.toUpperCase() + " " + status;
+    if (proto.enabled === false) {
+      pill.className = "proto-pill off";
+      pill.textContent = name.toUpperCase() + " off";
+    } else {
+      const raw = proto.status;
+      const status = raw === "up" || raw === "down" || raw === "failed" ? raw : "down";
+      pill.className = "proto-pill " + status;
+      pill.textContent = name.toUpperCase() + " " + status;
+    }
     if (proto.error) pill.title = proto.error;
     pills.appendChild(pill);
   }
@@ -201,13 +207,27 @@ function renderStatusLine() {
     el.appendChild(line);
   }
 
+  const dnsProto = st.protocols ? st.protocols.dns : null;
+  if (st.enabled && dnsProto && dnsProto.enabled === true && !st.public_ip) {
+    const warn = document.createElement("div");
+    warn.textContent = "Lease names answer no address: hooks.public_ip is not set.";
+    el.appendChild(warn);
+  }
+
   const usage = document.createElement("div");
   const u = st.usage || {};
   const events = u.events || 0;
   const bytes = u.bytes || 0;
+  const dropped = u.dropped || 0;
   const hours = Number(st.retention_hours) || 0;
   const kept = hours < 48 ? hours + " hours" : Math.round(hours / 24) + " days";
-  usage.textContent = events + " events, " + formatSize(bytes) + ", kept " + kept;
+  usage.textContent =
+    events +
+    " events, " +
+    formatSize(bytes) +
+    ", kept " +
+    kept +
+    (dropped > 0 ? ", " + dropped + " dropped" : "");
   el.appendChild(usage);
 }
 
@@ -440,7 +460,7 @@ function renderEventRow(ev) {
   const tr = document.createElement("tr");
   tr.className = "event-row" + (hooksState.selectedEventId === ev.id ? " active" : "");
   tr.dataset.id = String(ev.id);
-  tr.tabIndex = 0;
+  tr.tabIndex = String(ev.id) === String(inboxTabStopId) ? 0 : -1;
   if (hooksState.selectedEventId === ev.id) tr.setAttribute("aria-current", "true");
 
   const timeTd = document.createElement("td");
@@ -474,7 +494,25 @@ function renderEventRow(ev) {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       openEvent(ev.id);
+      return;
     }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") {
+      return;
+    }
+    const rows = document.querySelectorAll("#inbox-body .event-row");
+    if (!rows.length) return;
+    e.preventDefault();
+    const current = Array.prototype.indexOf.call(rows, tr);
+    let target = rows[current];
+    if (e.key === "ArrowDown") target = rows[Math.min(rows.length - 1, current + 1)];
+    else if (e.key === "ArrowUp") target = rows[Math.max(0, current - 1)];
+    else if (e.key === "Home") target = rows[0];
+    else target = rows[rows.length - 1];
+    if (!target) return;
+    for (const row of rows) row.tabIndex = -1;
+    target.tabIndex = 0;
+    inboxTabStopId = target.dataset.id;
+    target.focus();
   });
   return tr;
 }
@@ -483,6 +521,10 @@ function renderInbox() {
   const body = document.getElementById("inbox-body");
   if (!body) return;
   body.textContent = "";
+  const active = hooksState.events.find((ev) => ev.id === hooksState.selectedEventId);
+  if (active) inboxTabStopId = active.id;
+  else if (hooksState.events.length) inboxTabStopId = hooksState.events[0].id;
+  else inboxTabStopId = 0;
   for (const ev of hooksState.events) {
     body.appendChild(renderEventRow(ev));
   }
@@ -609,6 +651,8 @@ async function pollInbox() {
   if (inboxLoads > 0 || inboxPollRunning) return;
   inboxPollRunning = true;
   const seq = hooksState.seq;
+  const startedEmpty = hooksState.oldestId === 0;
+  let firstPage = true;
   try {
     let after = hooksState.newestId;
     let fresh = [];
@@ -621,6 +665,12 @@ async function pollInbox() {
       }
       const page = res.data.events.slice().sort((a, b) => b.id - a.id);
       if (!page.length) break;
+      if (startedEmpty && firstPage) {
+        hooksState.hasMore = !!res.data.has_more;
+        const older = document.getElementById("inbox-older");
+        if (older) older.classList.toggle("hidden", !hooksState.hasMore);
+      }
+      firstPage = false;
       const newest = page[0].id;
       const added = prependEvents(page);
       if (added.length) fresh = added.concat(fresh);
@@ -636,6 +686,7 @@ async function pollInbox() {
     if (seq !== hooksState.seq) return;
     if (check.status === 404) {
       const purgedId = hooksState.oldestId;
+      const removedStop = String(inboxTabStopId) === String(purgedId);
       hooksState.events = hooksState.events.filter((e) => e.id !== purgedId);
       const rows = document.querySelectorAll("#inbox-body .event-row");
       for (const row of rows) {
@@ -646,6 +697,13 @@ async function pollInbox() {
       }
       const last = hooksState.events[hooksState.events.length - 1];
       hooksState.oldestId = last ? last.id : 0;
+      if (removedStop) {
+        inboxTabStopId = last ? last.id : 0;
+        const lastRow = last
+          ? document.querySelector('#inbox-body .event-row[data-id="' + String(last.id) + '"]')
+          : null;
+        if (lastRow) lastRow.tabIndex = 0;
+      }
       hooksState.removalNoted = true;
       setInboxNotice("");
       if (!hooksState.events.length) {
@@ -711,9 +769,11 @@ async function loadOlder() {
 
 async function openEvent(id) {
   hooksState.selectedEventId = id;
+  inboxTabStopId = id;
   document.querySelectorAll("#inbox-body .event-row").forEach((row) => {
     const active = row.dataset.id === String(id);
     row.classList.toggle("active", active);
+    row.tabIndex = active ? 0 : -1;
     if (active) row.setAttribute("aria-current", "true");
     else row.removeAttribute("aria-current");
   });
@@ -1000,6 +1060,21 @@ function responseRawView(detail) {
   return buildRawView(responseHeadLines(http, resp), body, showEscapes, crlf);
 }
 
+function questionRawView(detail) {
+  const data = detail.dns || {};
+  const head = textOf(data.name) + " " + textOf(data.class) + " " + textOf(data.type);
+  return buildRawView([head], document.createElement("div"), showEscapes);
+}
+
+function answerRawView(detail) {
+  const data = detail.dns || {};
+  const answers =
+    Array.isArray(data.answers) && data.answers.length
+      ? data.answers.map((answer) => textOf(answer))
+      : ["No answer records."];
+  return buildRawView(answers, document.createElement("div"), showEscapes);
+}
+
 function renderHTTPDetail(detail) {
   const http = detail.http || {};
   const fragment = document.createDocumentFragment();
@@ -1063,6 +1138,45 @@ function renderHTTPDetail(detail) {
   return fragment;
 }
 
+function renderDNSEventDetail(detail) {
+  const data = detail.dns || {};
+  const fragment = document.createDocumentFragment();
+
+  const questionRows = [
+    { name: "Name", value: data.name },
+    { name: "Type", value: data.type },
+    { name: "Class", value: data.class },
+    { name: "EDNS size", value: data.edns_size },
+    { name: "Transport", value: data.transport },
+    { name: "Source", value: peerSource(detail.peer) },
+  ];
+  const questionSection = document.createElement("div");
+  questionSection.className = "detail-section";
+  const questionTitle = document.createElement("div");
+  questionTitle.className = "detail-title";
+  questionTitle.textContent = "Question";
+  questionSection.appendChild(questionTitle);
+  questionSection.appendChild(buildInfoSection("Question info", questionRows));
+  questionSection.appendChild(questionRawView(detail));
+  fragment.appendChild(questionSection);
+
+  const answerRows = [
+    { name: "RCode", value: data.rcode },
+    { name: "Truncated", value: data.truncated ? "yes" : "no" },
+  ];
+  const answerSection = document.createElement("div");
+  answerSection.className = "detail-section last";
+  const answerTitle = document.createElement("div");
+  answerTitle.className = "detail-title";
+  answerTitle.textContent = "Answer";
+  answerSection.appendChild(answerTitle);
+  answerSection.appendChild(buildInfoSection("Answer info", answerRows));
+  answerSection.appendChild(answerRawView(detail));
+  fragment.appendChild(answerSection);
+
+  return fragment;
+}
+
 function renderEventDetail(detail) {
   const el = document.getElementById("event-detail");
   if (!el) return;
@@ -1071,20 +1185,12 @@ function renderEventDetail(detail) {
 
   if (proto === "http") {
     el.appendChild(renderHTTPDetail(detail));
+  } else if (proto === "dns") {
+    el.appendChild(renderDNSEventDetail(detail));
   } else {
     const data = detail[proto] || {};
     let rows;
-    if (proto === "dns") {
-      rows = [
-        { name: "Name", value: data.name },
-        { name: "Type", value: data.type },
-        { name: "Transport", value: data.transport },
-        { name: "RCode", value: data.rcode },
-        { name: "Answers", value: Array.isArray(data.answers) ? data.answers.join(", ") : data.answers },
-        { name: "Truncated", value: data.truncated ? "yes" : "no" },
-        { name: "Source", value: peerSource(detail.peer) },
-      ];
-    } else if (proto === "smtp") {
+    if (proto === "smtp") {
       rows = [
         { name: "From", value: data.from },
         { name: "Recipients", value: Array.isArray(data.rcpt) ? data.rcpt.join(", ") : data.rcpt },
@@ -1107,7 +1213,7 @@ function renderEventDetail(detail) {
 
   const actions = document.createElement("div");
   actions.className = "detail-actions";
-  if (proto === "http") {
+  if (["http", "dns"].includes(proto)) {
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
     toggleBtn.className = "file-share-button detail-toggle";
@@ -1117,6 +1223,11 @@ function renderEventDetail(detail) {
       showEscapes = !showEscapes;
       toggleBtn.setAttribute("aria-pressed", showEscapes ? "true" : "false");
       const views = document.querySelectorAll("#event-detail .detail-section .raw-view");
+      if (proto === "dns") {
+        if (views[0]) views[0].replaceWith(questionRawView(detail));
+        if (views[1]) views[1].replaceWith(answerRawView(detail));
+        return;
+      }
       const requestView = views[0];
       if (requestView) {
         const nextRequest = requestRawView(detail);
