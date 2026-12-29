@@ -17,7 +17,7 @@ body {
   background-color: #e7e7e7;
   border-style: dashed;
   border-color: #000;
-  border-radius: 30px;
+  border-radius: 6px;
   padding: 4px 16px;
   cursor: pointer;
   font-family: inherit;
@@ -349,7 +349,7 @@ body {
   margin-left: 5px;
   background: #e7e7e7;
   border: 1px dashed #000;
-  border-radius: 15px;
+  border-radius: 6px;
   padding: 3px 12px;
   cursor: pointer;
   font-family: inherit;
@@ -949,7 +949,7 @@ body.hooks-all .inbox-table .lease-col {
 .detail-tab {
   background: #f0f0f0;
   border: 1px dashed #000;
-  border-radius: 30px;
+  border-radius: 6px;
   padding: 3px 10px;
   font-family: inherit;
   font-size: 11px;
