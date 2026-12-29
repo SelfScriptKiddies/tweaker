@@ -15,6 +15,7 @@ const hooksState = {
   oldestId: 0,
   hasMore: false,
   selectedEventId: null,
+  currentDetail: null,
   removalNoted: false,
   fileHints: [],
 };
@@ -31,6 +32,7 @@ let leaseHeaderSeq = 0;
 let inboxLoads = 0;
 let inboxPollRunning = false;
 let inboxTicks = 0;
+let showEscapes = false;
 
 let responseSeq = 0;
 let responseLeaseView = null;
@@ -495,6 +497,7 @@ function renderInbox() {
 }
 
 function showDetailMessage(text) {
+  hooksState.currentDetail = null;
   const el = document.getElementById("event-detail");
   if (!el) return;
   el.textContent = "";
@@ -721,6 +724,7 @@ async function openEvent(id) {
     showDetailMessage("Could not load the event.");
     return;
   }
+  hooksState.currentDetail = res.data;
   renderEventDetail(res.data);
 }
 
@@ -741,7 +745,50 @@ function renderPairs(pairs) {
   return table;
 }
 
-function buildBodyView(body) {
+function isEscapableCode(code) {
+  if (code === 0x0a) return false;
+  return (
+    code < 0x20 ||
+    code === 0x7f ||
+    (code >= 0x80 && code <= 0x9f) ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+function appendRawText(container, text, escapes) {
+  const value = text == null ? "" : String(text);
+  if (!escapes) {
+    container.appendChild(document.createTextNode(value));
+    return;
+  }
+  let start = 0;
+  for (let i = 0; i < value.length; ) {
+    const code = value.codePointAt(i);
+    const next = i + (code > 0xffff ? 2 : 1);
+    if (!isEscapableCode(code)) {
+      i = next;
+      continue;
+    }
+    if (i > start) {
+      container.appendChild(document.createTextNode(value.slice(start, i)));
+    }
+    const span = document.createElement("span");
+    span.className = "escape";
+    if (code === 0x0d) span.textContent = "\\r";
+    else if (code === 0x09) span.textContent = "\\t";
+    else if (code <= 0xff) span.textContent = "\\x" + code.toString(16).padStart(2, "0");
+    else span.textContent = "\\u" + code.toString(16).padStart(4, "0");
+    container.appendChild(span);
+    i = next;
+    start = i;
+  }
+  if (start < value.length) {
+    container.appendChild(document.createTextNode(value.slice(start)));
+  }
+}
+
+function buildBodyView(body, escapes = false) {
   const wrapper = document.createElement("div");
   wrapper.className = "event-body";
   if (!body) return wrapper;
@@ -769,7 +816,7 @@ function buildBodyView(body) {
     return wrapper;
   }
   const pre = document.createElement("pre");
-  pre.textContent = body.data == null ? "" : String(body.data);
+  appendRawText(pre, body.data == null ? "" : String(body.data), escapes);
   wrapper.appendChild(pre);
   return wrapper;
 }
@@ -826,18 +873,22 @@ function responseHeadLines(http, resp) {
   return lines;
 }
 
-function buildRawView(headLines, bodyEl) {
+function buildRawView(headLines, bodyEl, escapes) {
   const view = document.createElement("div");
   view.className = "raw-view";
   const head = document.createElement("pre");
   head.className = "raw-head";
-  head.textContent = headLines.join("\n") + "\n\n";
+  for (const line of headLines) {
+    appendRawText(head, line, escapes);
+    appendRawText(head, "\n", escapes);
+  }
+  appendRawText(head, "\n", escapes);
   view.appendChild(head);
   view.appendChild(bodyEl);
   return view;
 }
 
-function buildResponseRawBody(resp) {
+function buildResponseRawBody(resp, escapes) {
   const bodyText = resp.body == null ? "" : String(resp.body);
   if (resp.file && !bodyText) {
     const notice = document.createElement("div");
@@ -853,7 +904,7 @@ function buildResponseRawBody(resp) {
   if (resp.truncated) {
     const fragment = document.createDocumentFragment();
     const pre = document.createElement("pre");
-    pre.textContent = bodyText;
+    appendRawText(pre, bodyText, escapes);
     fragment.appendChild(pre);
     const notice = document.createElement("div");
     notice.className = "hooks-empty";
@@ -863,7 +914,7 @@ function buildResponseRawBody(resp) {
   }
   if (bodyText) {
     const pre = document.createElement("pre");
-    pre.textContent = bodyText;
+    appendRawText(pre, bodyText, escapes);
     return pre;
   }
   const notice = document.createElement("div");
@@ -910,7 +961,9 @@ function renderHTTPDetail(detail) {
   requestTitle.textContent = "Request";
   requestSection.appendChild(requestTitle);
   requestSection.appendChild(buildInfoSection("Request info", requestRows, http.query));
-  requestSection.appendChild(buildRawView(requestHeadLines(http), buildBodyView(detail.body)));
+  requestSection.appendChild(
+    buildRawView(requestHeadLines(http), buildBodyView(detail.body, showEscapes), showEscapes)
+  );
   fragment.appendChild(requestSection);
 
   const resp = http.response;
@@ -942,7 +995,11 @@ function renderHTTPDetail(detail) {
   responseSection.appendChild(buildInfoSection("Response info", responseRows, null));
   if (resp) {
     responseSection.appendChild(
-      buildRawView(responseHeadLines(http, resp), buildResponseRawBody(resp))
+      buildRawView(
+        responseHeadLines(http, resp),
+        buildResponseRawBody(resp, showEscapes),
+        showEscapes
+      )
     );
   } else {
     const notice = document.createElement("div");
@@ -998,6 +1055,22 @@ function renderEventDetail(detail) {
 
   const actions = document.createElement("div");
   actions.className = "detail-actions";
+  if (proto === "http") {
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "file-share-button detail-toggle";
+    toggleBtn.textContent = "Show non-printables";
+    toggleBtn.setAttribute("aria-pressed", showEscapes ? "true" : "false");
+    toggleBtn.addEventListener("click", () => {
+      showEscapes = !showEscapes;
+      const current = hooksState.currentDetail;
+      if (!current) return;
+      renderEventDetail(current);
+      const next = document.querySelector("#event-detail .detail-toggle");
+      if (next) next.focus();
+    });
+    actions.appendChild(toggleBtn);
+  }
   if (proto !== "dns") {
     const rawBtn = document.createElement("button");
     rawBtn.type = "button";

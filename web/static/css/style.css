@@ -959,6 +959,10 @@ body.hooks-all .inbox-table .lease-col {
   font-size: 12px;
   color: #000;
 }
+details[open] > summary {
+  background-color: #000;
+  color: #fff;
+}
 .detail-info summary:focus-visible {
   outline: 2px solid #000;
   outline-offset: 2px;
@@ -970,7 +974,10 @@ body.hooks-all .inbox-table .lease-col {
   margin: 0 0 4px;
   overflow-x: auto;
 }
-.raw-head {
+.escape {
+  color: #1d4ed8;
+}
+.event-detail .raw-head {
   margin: 0;
 }
 .info-caption {
