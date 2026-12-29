@@ -1082,6 +1082,44 @@ function answerRawView(detail) {
   return buildRawView(answers, document.createElement("div"), showEscapes);
 }
 
+function envelopeRawView(detail) {
+  const smtp = detail.smtp || {};
+  const lines = [];
+  if (smtp.tls) lines.push("STARTTLS");
+  lines.push("EHLO " + textOf(smtp.helo));
+  lines.push("MAIL FROM:<" + textOf(smtp.from) + ">");
+  for (const rcpt of Array.isArray(smtp.rcpt) ? smtp.rcpt : []) {
+    lines.push("RCPT TO:<" + textOf(rcpt) + ">");
+  }
+  return buildRawView(lines, document.createElement("div"), showEscapes);
+}
+
+function messageRawView(detail) {
+  if (!detail.body) {
+    const notice = document.createElement("div");
+    notice.className = "hooks-empty";
+    notice.textContent = "Body not included.";
+    return notice;
+  }
+  return buildRawView([], buildBodyView(detail.body, showEscapes), showEscapes, false);
+}
+
+function textRawView(detail) {
+  const parsed = detail.parsed;
+  if (parsed && parsed.text) {
+    return buildRawView(
+      [],
+      buildBodyView({ data: parsed.text }, showEscapes),
+      showEscapes,
+      false
+    );
+  }
+  const notice = document.createElement("div");
+  notice.className = "hooks-empty";
+  notice.textContent = "No text part.";
+  return notice;
+}
+
 function renderHTTPDetail(detail) {
   const http = detail.http || {};
   const fragment = document.createDocumentFragment();
@@ -1185,6 +1223,94 @@ function renderDNSEventDetail(detail) {
   return fragment;
 }
 
+function renderSMTPEventDetail(detail) {
+  const smtp = detail.smtp || {};
+  const parsed = detail.parsed || null;
+  const fragment = document.createDocumentFragment();
+
+  const envelopeRows = [
+    { name: "HELO", value: smtp.helo },
+    { name: "Sender", value: smtp.from },
+    {
+      name: "Recipients",
+      value: Array.isArray(smtp.rcpt) ? smtp.rcpt.join("\n") : smtp.rcpt,
+    },
+    { name: "TLS", value: smtp.tls ? "yes" : "no" },
+    { name: "Size", value: formatSize(smtp.size) },
+    { name: "Source", value: peerSource(detail.peer) },
+  ];
+  const envelopeSection = document.createElement("div");
+  envelopeSection.className = "detail-section";
+  const envelopeTitle = document.createElement("div");
+  envelopeTitle.className = "detail-title";
+  envelopeTitle.textContent = "Envelope";
+  envelopeSection.appendChild(envelopeTitle);
+  envelopeSection.appendChild(buildInfoSection("Envelope info", envelopeRows));
+  envelopeSection.appendChild(envelopeRawView(detail));
+  fragment.appendChild(envelopeSection);
+
+  const joinText = (value) =>
+    Array.isArray(value) ? value.map((v) => textOf(v)).join(", ") : textOf(value);
+  const headerValue = (name) => {
+    const values = [];
+    for (const h of smtp.headers || []) {
+      if (h && textOf(h.name).toLowerCase() === name.toLowerCase()) {
+        values.push(textOf(h.value));
+      }
+    }
+    return values.join(", ");
+  };
+  const messageRows = [
+    {
+      name: "Subject",
+      value: parsed ? parsed.subject : headerValue("Subject"),
+    },
+    { name: "From", value: parsed ? joinText(parsed.from) : headerValue("From") },
+    { name: "To", value: parsed ? joinText(parsed.to) : headerValue("To") },
+    { name: "Cc", value: parsed ? joinText(parsed.cc) : headerValue("Cc") },
+    { name: "Date", value: parsed ? parsed.date : headerValue("Date") },
+    {
+      name: "Message-ID",
+      value: parsed ? parsed.message_id : headerValue("Message-ID"),
+    },
+  ];
+  if (parsed && Array.isArray(parsed.parts)) {
+    parsed.parts.forEach((part, index) => {
+      const pieces = [];
+      if (part && part.type) pieces.push(textOf(part.type));
+      if (part && part.filename) pieces.push(textOf(part.filename));
+      if (part && part.size != null) pieces.push(formatSize(part.size));
+      messageRows.push({ name: "Part " + (index + 1), value: pieces.join(", ") });
+    });
+  }
+  const messageSection = document.createElement("div");
+  messageSection.className = "detail-section";
+  const messageTitle = document.createElement("div");
+  messageTitle.className = "detail-title";
+  messageTitle.textContent = "Message";
+  messageSection.appendChild(messageTitle);
+  messageSection.appendChild(buildInfoSection("Message info", messageRows));
+  if (detail.parse_error) {
+    const error = document.createElement("div");
+    error.className = "hooks-empty";
+    error.textContent = "Could not parse the message: " + textOf(detail.parse_error);
+    messageSection.appendChild(error);
+  }
+  messageSection.appendChild(messageRawView(detail));
+  fragment.appendChild(messageSection);
+
+  const textSection = document.createElement("div");
+  textSection.className = "detail-section last";
+  const textTitle = document.createElement("div");
+  textTitle.className = "detail-title";
+  textTitle.textContent = "Text";
+  textSection.appendChild(textTitle);
+  textSection.appendChild(textRawView(detail));
+  fragment.appendChild(textSection);
+
+  return fragment;
+}
+
 function renderEventDetail(detail) {
   const el = document.getElementById("event-detail");
   if (!el) return;
@@ -1195,24 +1321,11 @@ function renderEventDetail(detail) {
     el.appendChild(renderHTTPDetail(detail));
   } else if (proto === "dns") {
     el.appendChild(renderDNSEventDetail(detail));
+  } else if (proto === "smtp") {
+    el.appendChild(renderSMTPEventDetail(detail));
   } else {
     const data = detail[proto] || {};
-    let rows;
-    if (proto === "smtp") {
-      rows = [
-        { name: "From", value: data.from },
-        { name: "Recipients", value: Array.isArray(data.rcpt) ? data.rcpt.join(", ") : data.rcpt },
-        { name: "Helo", value: data.helo },
-        { name: "Size", value: data.size },
-        { name: "Subject", value: data.subject },
-        { name: "Code", value: data.code },
-        { name: "TLS", value: data.tls ? "yes" : "no" },
-        { name: "Source", value: peerSource(detail.peer) },
-      ];
-    } else {
-      rows = [];
-    }
-    el.appendChild(renderPairs(rows));
+    el.appendChild(renderPairs([]));
     const pre = document.createElement("pre");
     const summary = detail.summary !== undefined ? detail.summary : data;
     pre.textContent = JSON.stringify(summary, null, 2);
@@ -1221,7 +1334,7 @@ function renderEventDetail(detail) {
 
   const actions = document.createElement("div");
   actions.className = "detail-actions";
-  if (["http", "dns"].includes(proto)) {
+  if (["http", "dns", "smtp"].includes(proto)) {
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
     toggleBtn.className = "file-share-button detail-toggle";
@@ -1234,6 +1347,21 @@ function renderEventDetail(detail) {
       if (proto === "dns") {
         if (views[0]) views[0].replaceWith(questionRawView(detail));
         if (views[1]) views[1].replaceWith(answerRawView(detail));
+        return;
+      }
+      if (proto === "smtp") {
+        const builders = [envelopeRawView, messageRawView, textRawView];
+        builders.forEach((build, index) => {
+          const view = views[index];
+          if (!view) return;
+          const next = build(detail);
+          const hexBody = view.querySelector(".event-body");
+          if (hexBody && hexBody.querySelector(".hex-line")) {
+            const freshBody = next.querySelector(".event-body");
+            if (freshBody) freshBody.replaceWith(hexBody);
+          }
+          view.replaceWith(next);
+        });
         return;
       }
       const requestView = views[0];
@@ -1257,19 +1385,23 @@ function renderEventDetail(detail) {
     const rawBtn = document.createElement("button");
     rawBtn.type = "button";
     rawBtn.className = "file-share-button";
-    rawBtn.textContent = "Download request body";
+    const smtp = proto === "smtp";
+    const failText = smtp
+      ? "Could not download the message."
+      : "Could not download the request body.";
+    rawBtn.textContent = smtp ? "Download message (.eml)" : "Download request body";
     rawBtn.addEventListener("click", async () => {
       const url = "/api/hooks/events/" + encodeURIComponent(detail.id) + "/raw";
       let blob;
       try {
         const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
         if (!res.ok) {
-          showDetailMessage("Could not download the request body.");
+          showDetailMessage(failText);
           return;
         }
         blob = await res.blob();
       } catch (_) {
-        showDetailMessage("Could not download the request body.");
+        showDetailMessage(failText);
         return;
       }
       const blobUrl = URL.createObjectURL(blob);
