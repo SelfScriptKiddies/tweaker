@@ -25,7 +25,7 @@ func TestWriterSubmitCommits(t *testing.T) {
 		calls.Add(1)
 		e.ID = uint64(calls.Load())
 		return e, nil
-	}, 8)
+	}, 8, nil)
 	w.Start()
 	defer w.Stop(context.Background())
 
@@ -46,7 +46,7 @@ func TestWriterAsyncDropsWhenFull(t *testing.T) {
 		started <- struct{}{}
 		<-block
 		return e, nil
-	}, 1)
+	}, 1, nil)
 	w.Start()
 
 	w.SubmitAsync(Event{Lease: "a"}, nil)
@@ -81,7 +81,7 @@ func TestWriterStopDrainsAndCloses(t *testing.T) {
 	w := NewWriter(func(e Event, _ []byte) (Event, error) {
 		calls.Add(1)
 		return e, nil
-	}, 8)
+	}, 8, nil)
 	w.Start()
 	for i := 0; i < 3; i++ {
 		w.SubmitAsync(Event{Lease: "a"}, nil)
@@ -107,7 +107,7 @@ func TestWriterStopRetryWaitsForDrain(t *testing.T) {
 		started <- struct{}{}
 		<-block
 		return e, nil
-	}, 8)
+	}, 8, nil)
 	w.Start()
 	w.SubmitAsync(Event{Lease: "a"}, nil)
 	w.SubmitAsync(Event{Lease: "b"}, nil)
@@ -137,7 +137,7 @@ func TestWriterStopReleasesSubmitWaitingForRoom(t *testing.T) {
 		started <- struct{}{}
 		<-block
 		return e, nil
-	}, 1)
+	}, 1, nil)
 	w.Start()
 	w.SubmitAsync(Event{Lease: "a"}, nil)
 	<-started
@@ -177,7 +177,7 @@ func TestWriterStartTwiceRunsOneConsumer(t *testing.T) {
 	w := NewWriter(func(e Event, _ []byte) (Event, error) {
 		calls.Add(1)
 		return e, nil
-	}, 8)
+	}, 8, nil)
 	w.Start()
 	w.Start()
 	w.SubmitAsync(Event{}, nil)
@@ -187,8 +187,39 @@ func TestWriterStartTwiceRunsOneConsumer(t *testing.T) {
 	}
 }
 
+func TestWriterReportsDrops(t *testing.T) {
+	var reasons []string
+	addErr := errors.New("disk full")
+	w := NewWriter(func(Event, []byte) (Event, error) { return Event{}, addErr }, 1,
+		func(reason string, err error) {
+			reasons = append(reasons, reason)
+			if err == nil && reason == "commit failed" {
+				t.Error("commit failed without an error")
+			}
+		})
+	w.Start()
+	for i := 0; i < 50 && len(reasons) == 0; i++ {
+		w.SubmitAsync(Event{Lease: "a"}, nil)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(reasons) == 0 || reasons[0] != "commit failed" {
+		t.Fatalf("reasons = %v", reasons)
+	}
+	if w.Dropped() < 1 {
+		t.Fatalf("dropped = %d", w.Dropped())
+	}
+
+	cold := NewWriter(func(Event, []byte) (Event, error) { return Event{}, nil }, 1,
+		func(reason string, err error) { reasons = append(reasons, reason) })
+	cold.SubmitAsync(Event{Lease: "a"}, nil)
+	cold.SubmitAsync(Event{Lease: "a"}, nil)
+	if reasons[len(reasons)-1] != "queue full" {
+		t.Fatalf("reasons = %v", reasons)
+	}
+}
+
 func TestWriterCountsFailedAsyncCommit(t *testing.T) {
-	w := NewWriter(func(Event, []byte) (Event, error) { return Event{}, errors.New("disk") }, 8)
+	w := NewWriter(func(Event, []byte) (Event, error) { return Event{}, errors.New("disk") }, 8, nil)
 	w.Start()
 	w.SubmitAsync(Event{}, nil)
 	if err := w.Stop(context.Background()); err != nil {

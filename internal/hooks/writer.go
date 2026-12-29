@@ -28,6 +28,7 @@ type writeResult struct {
 type Writer struct {
 	add       AddFunc
 	queue     chan writeItem
+	onDrop    func(reason string, err error)
 	dropped   atomic.Int64
 	mu        sync.RWMutex
 	closed    bool
@@ -37,12 +38,19 @@ type Writer struct {
 	done      chan struct{}
 }
 
-func NewWriter(add AddFunc, queueSize int) *Writer {
+func NewWriter(add AddFunc, queueSize int, onDrop func(reason string, err error)) *Writer {
 	return &Writer{
 		add:      add,
 		queue:    make(chan writeItem, queueSize),
+		onDrop:   onDrop,
 		stopping: make(chan struct{}),
 		done:     make(chan struct{}),
+	}
+}
+
+func (w *Writer) reportDrop(reason string, err error) {
+	if w.onDrop != nil {
+		w.onDrop(reason, err)
 	}
 }
 
@@ -56,6 +64,7 @@ func (w *Writer) Start() {
 					// Buffer of 1 keeps the writer unblocked when a caller gave up.
 					item.res <- writeResult{event: e, err: err}
 				} else if err != nil {
+					w.reportDrop("commit failed", err)
 					w.dropped.Add(1)
 				}
 			}
@@ -117,6 +126,7 @@ func (w *Writer) SubmitAsync(e Event, body []byte) bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.closed {
+		w.reportDrop("queue full", nil)
 		w.dropped.Add(1)
 		return false
 	}
@@ -124,6 +134,7 @@ func (w *Writer) SubmitAsync(e Event, body []byte) bool {
 	case w.queue <- writeItem{event: e, body: body}:
 		return true
 	default:
+		w.reportDrop("queue full", nil)
 		w.dropped.Add(1)
 		return false
 	}

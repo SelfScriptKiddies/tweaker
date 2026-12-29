@@ -217,11 +217,10 @@ func (s *Service) handlePutLease(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleDeleteLease(w http.ResponseWriter, r *http.Request) {
-	store, ok := s.storeOr503(w)
-	if !ok {
+	if _, ok := s.storeOr503(w); !ok {
 		return
 	}
-	if err := store.DeleteLease(NormalizeLabel(r.PathValue("label"))); err != nil {
+	if err := s.DeleteLease(r.PathValue("label")); err != nil {
 		s.apiError(w, r, err)
 		return
 	}

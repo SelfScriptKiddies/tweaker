@@ -243,6 +243,69 @@ func TestServiceSeedsProtocols(t *testing.T) {
 	}
 }
 
+func TestServiceLeaseCache(t *testing.T) {
+	svc := testService(t)
+	l, err := svc.CreateLease("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := svc.LookupLease("DEMO")
+	if !ok || got.Label != "demo" {
+		t.Fatalf("lookup = %+v %v", got, ok)
+	}
+	if _, err := svc.CreateLease("demo"); !errors.Is(err, ErrLeaseTaken) {
+		t.Fatalf("second create = %v", err)
+	}
+	direct := l
+	direct.CORS = true
+	directSaved, err := svc.Store().SaveLease(direct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cached, _ := svc.LookupLease("demo"); cached.CORS || cached.Revision != l.Revision {
+		t.Fatalf("a store write behind the service changed the cache: %+v", cached)
+	}
+	directSaved.Default.Body = "changed"
+	saved, err := svc.SaveLease(directSaved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cached, _ := svc.LookupLease("demo"); cached.Default.Body != "changed" || cached.Revision != saved.Revision {
+		t.Fatalf("SaveLease did not refresh the cache: %+v", cached)
+	}
+	if err := svc.DeleteLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := svc.LookupLease("demo"); ok {
+		t.Fatal("deleted lease still found")
+	}
+	if _, err := svc.CreateLease("demo"); err != nil {
+		t.Fatalf("recreate after delete = %v", err)
+	}
+}
+
+func TestServiceWarnsOnceAMinute(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	svc := testService(t)
+	svc.log = zap.New(core)
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+	for i := 0; i < 5; i++ {
+		svc.warnDropped("queue full", nil)
+	}
+	if logs.Len() != 1 {
+		t.Fatalf("logged %d lines, want 1", logs.Len())
+	}
+	now = now.Add(61 * time.Second)
+	svc.warnDropped("queue full", nil)
+	if logs.Len() != 2 {
+		t.Fatalf("logged %d lines after a minute, want 2", logs.Len())
+	}
+	if svc.Dropped() != 0 {
+		t.Fatalf("a warn changed the drop count to %d", svc.Dropped())
+	}
+}
+
 func TestServiceLogsStoreFailure(t *testing.T) {
 	core, logs := observer.New(zap.ErrorLevel)
 	dir := t.TempDir()

@@ -441,6 +441,7 @@ func (s *Store) clearLeaseEvents(lease string) (int, error) {
 		if len(eventIDs) == 0 {
 			return removed, nil
 		}
+		progress := false
 		err = s.db.Update(func(tx *bolt.Tx) error {
 			for _, id := range eventIDs {
 				_, deleted, err := deleteEventInTx(tx, id)
@@ -449,12 +450,25 @@ func (s *Store) clearLeaseEvents(lease string) (int, error) {
 				}
 				if deleted {
 					removed++
+					progress = true
+					continue
+				}
+				key := leaseEventKey(lease, id)
+				index := tx.Bucket(bucketLeaseEvents)
+				if index.Get(key) != nil {
+					if err := index.Delete(key); err != nil {
+						return err
+					}
+					progress = true
 				}
 			}
 			return nil
 		})
 		if err != nil {
 			return removed, err
+		}
+		if !progress {
+			return removed, nil
 		}
 	}
 }

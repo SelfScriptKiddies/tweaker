@@ -29,6 +29,12 @@ type Service struct {
 	storeErr error
 	writer   *Writer
 
+	leaseMu sync.RWMutex
+	leases  map[string]Lease
+
+	now      func() time.Time
+	dropWarn *warnLimiter
+
 	protoMu sync.RWMutex
 	protos  map[string]ProtoState
 
@@ -41,7 +47,14 @@ func NewService(cfg config.HooksConfig, log *zap.Logger) *Service {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	s := &Service{cfg: cfg, log: log, protos: seedProtocols(cfg)}
+	s := &Service{
+		cfg:      cfg,
+		log:      log,
+		leases:   make(map[string]Lease),
+		now:      time.Now,
+		dropWarn: newWarnLimiter(time.Minute),
+		protos:   seedProtocols(cfg),
+	}
 	if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0700); err != nil {
 		s.setStoreErr(err)
 		return s
@@ -57,7 +70,7 @@ func NewService(cfg config.HooksConfig, log *zap.Logger) *Service {
 		return s
 	}
 	s.store = store
-	s.writer = NewWriter(store.AddEvent, 1024)
+	s.writer = NewWriter(store.AddEvent, 1024, s.warnDropped)
 	s.writer.Start()
 	s.purge()
 	s.stopCh = make(chan struct{})
@@ -83,6 +96,12 @@ func (s *Service) StoreErr() error {
 	return s.storeErr
 }
 
+func (s *Service) cacheLease(l Lease) {
+	s.leaseMu.Lock()
+	s.leases[l.Label] = l
+	s.leaseMu.Unlock()
+}
+
 func (s *Service) CreateLease(label string) (Lease, error) {
 	if s.store == nil {
 		return Lease{}, ErrStoreUnavailable
@@ -104,6 +123,7 @@ func (s *Service) CreateLease(label string) (Lease, error) {
 			if err != nil {
 				return Lease{}, err
 			}
+			s.cacheLease(l)
 			return l, nil
 		}
 		return Lease{}, ErrLeaseTaken
@@ -111,7 +131,12 @@ func (s *Service) CreateLease(label string) (Lease, error) {
 	if err := ValidateLabel(label, s.reservedLabels()...); err != nil {
 		return Lease{}, err
 	}
-	return s.store.CreateLease(label, time.Now().UTC())
+	l, err := s.store.CreateLease(label, time.Now().UTC())
+	if err != nil {
+		return Lease{}, err
+	}
+	s.cacheLease(l)
+	return l, nil
 }
 
 func (s *Service) SaveLease(l Lease) (Lease, error) {
@@ -121,7 +146,24 @@ func (s *Service) SaveLease(l Lease) (Lease, error) {
 	if err := l.Validate(); err != nil {
 		return Lease{}, err
 	}
-	return s.store.SaveLease(l)
+	saved, err := s.store.SaveLease(l)
+	if err != nil {
+		return Lease{}, err
+	}
+	s.cacheLease(saved)
+	return saved, nil
+}
+
+func (s *Service) DeleteLease(label string) error {
+	if s.store == nil {
+		return ErrStoreUnavailable
+	}
+	label = NormalizeLabel(label)
+	err := s.store.DeleteLease(label)
+	s.leaseMu.Lock()
+	delete(s.leases, label)
+	s.leaseMu.Unlock()
+	return err
 }
 
 func (s *Service) SaveZone(z Zone) (Zone, error) {
@@ -134,15 +176,67 @@ func (s *Service) SaveZone(z Zone) (Zone, error) {
 	return s.store.SaveZone(z)
 }
 
-func (s *Service) LookupLease(label string) (Lease, bool) {
+func (s *Service) Lease(label string) (Lease, error) {
 	if s.store == nil {
-		return Lease{}, false
+		return Lease{}, ErrStoreUnavailable
 	}
-	l, err := s.store.GetLease(NormalizeLabel(label))
+	label = NormalizeLabel(label)
+	s.leaseMu.RLock()
+	l, ok := s.leases[label]
+	s.leaseMu.RUnlock()
+	if ok {
+		return l, nil
+	}
+	l, err := s.store.GetLease(label)
+	if err != nil {
+		return Lease{}, err
+	}
+	s.cacheLease(l)
+	return l, nil
+}
+
+func (s *Service) LookupLease(label string) (Lease, bool) {
+	l, err := s.Lease(label)
 	if err != nil {
 		return Lease{}, false
 	}
 	return l, true
+}
+
+func (s *Service) Zone() (Zone, error) {
+	if s.store == nil {
+		return Zone{}, ErrStoreUnavailable
+	}
+	return s.store.GetZone()
+}
+
+type warnLimiter struct {
+	mu      sync.Mutex
+	every   time.Duration
+	last    time.Time
+	started bool
+}
+
+func newWarnLimiter(every time.Duration) *warnLimiter {
+	return &warnLimiter{every: every}
+}
+
+func (l *warnLimiter) allow(now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.started && now.Sub(l.last) < l.every {
+		return false
+	}
+	l.last = now
+	l.started = true
+	return true
+}
+
+func (s *Service) warnDropped(reason string, err error) {
+	if s.dropWarn == nil || !s.dropWarn.allow(s.now()) {
+		return
+	}
+	s.log.Warn("hooks event dropped", zap.String("reason", reason), zap.Error(err))
 }
 
 func (s *Service) Record(ctx context.Context, e Event, body []byte) (Event, error) {

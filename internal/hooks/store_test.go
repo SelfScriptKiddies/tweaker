@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -387,5 +388,41 @@ func TestStoreClearAndDeleteThroughTheIndex(t *testing.T) {
 	}
 	if _, _, err := s.GetEvent(kept.ID); err != ErrNotFound {
 		t.Fatalf("event after lease delete: %v, want ErrNotFound", err)
+	}
+}
+
+func TestClearLeaseEventsRemovesOrphanIndex(t *testing.T) {
+	s := testStore(t)
+	e1, _ := s.AddEvent(Event{Lease: "a", Proto: ProtoDNS, DNS: &DNSEvent{}}, nil)
+	s.AddEvent(Event{Lease: "a", Proto: ProtoDNS, DNS: &DNSEvent{}}, nil)
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketLeaseEvents).Put(leaseEventKey("a", e1.ID+1000), []byte{1})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		n, _ := s.ClearEvents("a")
+		done <- n
+	}()
+	select {
+	case n := <-done:
+		if n != 2 {
+			t.Fatalf("removed %d, want 2", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ClearEvents did not finish")
+	}
+	left := 0
+	s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(bucketLeaseEvents).Cursor()
+		for k, _ := c.Seek(leasePrefix("a")); k != nil && bytes.HasPrefix(k, leasePrefix("a")); k, _ = c.Next() {
+			left++
+		}
+		return nil
+	})
+	if left != 0 {
+		t.Fatalf("%d index entries left", left)
 	}
 }
