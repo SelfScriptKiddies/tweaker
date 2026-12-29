@@ -216,8 +216,8 @@ func TestWriterReportsDrops(t *testing.T) {
 			}
 		})
 	w.Start()
-	for i := 0; i < 50 && len(reasons.snapshot()) == 0; i++ {
-		w.SubmitAsync(Event{Lease: "a"}, nil)
+	w.SubmitAsync(Event{Lease: "a"}, nil)
+	for i := 0; i < 200 && len(reasons.snapshot()) == 0; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if got := reasons.snapshot(); len(got) == 0 || got[0] != "commit failed" {
