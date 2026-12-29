@@ -17,6 +17,7 @@ import (
 )
 
 const maxInlineBody = 64 << 10
+const maxDetailText = 64 << 10
 
 type StoreState struct {
 	Status string `json:"status"`
@@ -67,7 +68,9 @@ type BodyInfo struct {
 
 type EventDetail struct {
 	Event
-	Body *BodyInfo `json:"body,omitempty"`
+	Body       *BodyInfo      `json:"body,omitempty"`
+	Parsed     *ParsedMessage `json:"parsed,omitempty"`
+	ParseError string         `json:"parse_error,omitempty"`
 }
 
 func RegisterDisabled(mux *http.ServeMux) {
@@ -346,6 +349,14 @@ func (s *Service) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 	detail := EventDetail{Event: e}
 	if e.Proto != ProtoDNS {
 		detail.Body = bodyInfo(body)
+	}
+	if e.Proto == ProtoSMTP && len(body) > 0 {
+		parsed, err := parseMessage(body, maxDetailText)
+		if err != nil {
+			detail.ParseError = err.Error()
+		} else {
+			detail.Parsed = parsed
+		}
 	}
 	writeJSON(w, http.StatusOK, detail)
 }

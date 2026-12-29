@@ -418,6 +418,54 @@ func TestAPIRawKindsAndBadID(t *testing.T) {
 	}
 }
 
+func TestEventDetailParsesSMTP(t *testing.T) {
+	svc, mux := newTestAPI(t)
+	call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "demo"}`)
+	message := "Subject: hello\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi there\r\n--b--\r\n"
+	mail, err := svc.Record(context.Background(), Event{Lease: "demo", Proto: ProtoSMTP, SMTP: &SMTPEvent{}}, []byte(message))
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken, err := svc.Record(context.Background(), Event{Lease: "demo", Proto: ProtoSMTP, SMTP: &SMTPEvent{}}, []byte("not a message"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpEv, err := svc.Record(context.Background(), httpEvent("demo"), []byte("plain text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := call(t, mux, http.MethodGet, fmt.Sprintf("/api/hooks/events/%d", mail.ID), "")
+	var got struct {
+		Body       *BodyInfo      `json:"body"`
+		Parsed     *ParsedMessage `json:"parsed"`
+		ParseError string         `json:"parse_error"`
+	}
+	decode(t, w, &got)
+	if w.Code != 200 || got.Parsed == nil || got.Parsed.Subject != "hello" || got.Parsed.Text != "hi there" ||
+		len(got.Parsed.Parts) != 1 || got.ParseError != "" {
+		t.Fatalf("parsed detail = %d %+v", w.Code, got)
+	}
+	if got.Body == nil || got.Body.Encoding != "utf8" || got.Body.Data != message {
+		t.Fatalf("parsed detail body = %+v", got.Body)
+	}
+
+	var raw map[string]any
+	decode(t, call(t, mux, http.MethodGet, fmt.Sprintf("/api/hooks/events/%d", broken.ID), ""), &raw)
+	if raw["parse_error"] == nil || raw["parse_error"] == "" || raw["parsed"] != nil {
+		t.Fatalf("broken detail = %+v", raw)
+	}
+
+	raw = nil
+	decode(t, call(t, mux, http.MethodGet, fmt.Sprintf("/api/hooks/events/%d", httpEv.ID), ""), &raw)
+	if _, ok := raw["parsed"]; ok {
+		t.Fatalf("http detail carries parsed: %+v", raw)
+	}
+	if _, ok := raw["parse_error"]; ok {
+		t.Fatalf("http detail carries parse_error: %+v", raw)
+	}
+}
+
 func TestAPIGuards(t *testing.T) {
 	_, mux := newTestAPI(t)
 	call(t, mux, http.MethodPost, "/api/hooks/leases", `{"label": "demo"}`)
