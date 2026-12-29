@@ -97,6 +97,157 @@ With `hooks.enabled`, `hooks.domain` is required and `hooks.db_path` must stay o
 
 Use `-c path/to/config.yaml` to specify a custom config path.
 
+## Webhook inbox
+
+A lease is a label under `hooks.domain`, so with `hooks.domain: "example.com"` the name `demo.example.com` is one lease. Captured HTTP requests to a lease host, logged DNS queries for a lease and accepted SMTP messages for `<anything>@<lease>.<domain>` are stored for `retention_hours` and shown live in the Webhooks tab. The Response tab sets what a lease answers: a default response, per-path routes, or a file from the file share. Select a lease for its Response and DNS tabs (the lease's TXT records), or All for the Zone tab (the zone's `_`-prefixed TXT records). The inbox keeps the last 1000 rows in the browser.
+
+### Quick start on a VPS
+
+Set these fields in `config.yaml` (run `./tweaker --init` to generate one):
+
+```yaml
+hooks:
+  enabled: true
+  domain: "example.com"       # the zone this server owns
+  public_ip: "203.0.113.10"   # IPv4 answered for leases
+  http_addr: ":80"
+  https_addr: ":443"
+  dns_addr: ":53"
+  smtp_addr: ":25"
+
+auth:
+  password: "a-long-random-password"
+```
+
+`hooks.management_host` defaults to `tweaker.<domain>` and `hooks.ns` to `ns1.<domain>` and `ns2.<domain>`. `hooks.db_path` defaults to `./data/hooks.db` and must stay outside `files.directory`.
+
+```bash
+./tweaker -c config.yaml
+```
+
+Open `http://tweaker.<domain>/` (or `https://tweaker.<domain>/` with a certificate), log in, and open the Webhooks tab. The server routes by the Host header, so `http://<ip>/` returns 404 even on the right port, and with hooks enabled the management UI listens on `hooks.http_addr` (default 80), not `server.port`. Click `+ New` to create a lease (leave the name empty for a random label), select it, and click `Copy URL`.
+
+For a local check without a public IP, bind to loopback and high ports:
+
+```yaml
+hooks:
+  domain: "example.test"
+  http_addr: "127.0.0.1:8080"
+  dns_addr: "127.0.0.1:5353"
+  smtp_addr: "127.0.0.1:2525"
+```
+
+```bash
+dig @127.0.0.1 -p 5353 demo.example.test A
+```
+
+Create a lease named `demo` first; without `public_ip` the query returns NOERROR with the SOA in the authority section and no A record. A lease request to a local port needs the Host header, for example `curl -H 'Host: demo.example.test' http://127.0.0.1:8080/`.
+
+### DNS
+
+At the registrar, delegate `<domain>` to `ns1.<domain>` and `ns2.<domain>` (or the `ns` names from the config). Both need glue A records at the parent zone pointing at `public_ip`; this one server answers for both names. The zone answers:
+
+- the apex, the `ns` names, `mx.<domain>` and the management host with the public addresses (`public_ip` for A, `public_ipv6` for AAAA), with SOA and NS at the apex
+- a lease name with A, AAAA, MX `0 mx.<domain>` and its TXT records
+- any name under an existing lease with A and AAAA pointing at the public addresses, TTL 0
+- a single `_`-prefixed label under the apex with the matching TXT records from the Zone tab
+- NXDOMAIN for any other name in the zone (including a name more than 10 labels under a lease), REFUSED for names outside the zone; no recursion and AXFR is refused
+
+Malformed queries get FORMERR, non-query opcodes NOTIMP, and EDNS versions other than 0 BADVERS.
+
+Lease labels are 1 to 63 characters of lowercase letters, digits and hyphens, with no leading or trailing hyphen; `mx`, `www`, the management host's label and the `ns` labels are reserved. Every query for a name under a lease is logged, as is every A, AAAA and TXT query for a lease name; MX, SOA and NS queries at the lease name itself are not logged.
+
+### TLS
+
+A wildcard certificate for `*.<domain>` and `<domain>` covers the management host (`tweaker.<domain>`) and every lease host, and the SMTP server (`mx.<domain>`) uses the same certificate for STARTTLS. Obtain it with DNS-01: add `_acme-challenge.<domain>` in the Zone tab with the value the CA shows, point `tls_cert` and `tls_key` at the PEM files, and restart. `SIGHUP` reloads the certificate without a restart.
+
+With a certificate the management host answers on `https_addr` and the plain port answers 301 to it; lease hosts answer on both HTTP and HTTPS, and the SMTP port offers STARTTLS. Without a certificate everything runs over plain HTTP, there is no warning in the UI, the login and the session cookie travel in the clear, and the cookie is sent without the `Secure` flag. Use a certificate, or keep the management port private.
+
+### Mail
+
+Port 25 must reach `smtp_addr` inbound (check the provider's policy). Nothing is ever sent by this server, so an outbound block does not matter. Every lease has an MX pointing at `mx.<domain>`, so mail for `<anything>@<lease>.<domain>` arrives once the zone is delegated and `public_ip` is set.
+
+The receiver has no AUTH and does not relay. The first accepted recipient binds the message to its lease; a later RCPT for another lease gets 550 5.7.1. The message is kept as received (`event-<id>.eml`) with its envelope, and the detail shows the parsed headers, parts and text. The event record keeps up to 32 headers (8 per name, 1024 bytes each) from Subject, From, To, Cc, Date and Message-ID; the parsed subject is capped at 300 bytes. A 10 MiB message must arrive within the 60 s read timeout (about 1.4 Mbit/s). STARTTLS is offered only when a certificate is configured.
+
+### Ports and firewall
+
+| Field | Default | Port | Notes |
+|-------|---------|------|-------|
+| `hooks.http_addr` | `:80` | TCP 80 | management host and lease hosts |
+| `hooks.https_addr` | `:443` | TCP 443 | management host and lease hosts, when a certificate is configured |
+| `hooks.dns_addr` | `:53` | UDP and TCP 53 | authoritative DNS; empty turns it off |
+| `hooks.smtp_addr` | `:25` | TCP 25 | mail; empty turns it off |
+| `shells.listen_port` | 4444 | TCP 4444 | reverse shells |
+
+Bind failures of DNS or SMTP are logged and shown as `failed`; the process continues. A bind failure of HTTP or HTTPS stops the process at startup. Opening the management port to the world is the operator's choice; it is protected by the login.
+
+### Limits
+
+| Code | Cause | Stored |
+|------|-------|--------|
+| 250 | Message accepted and stored before the reply | yes |
+| 452 | Sixth recipient in one message (limit 5) | nothing |
+| 421 | Session beyond `smtp_sessions` (default 64, range 1 to 1024, counted at EHLO/HELO); also an idle timeout | nothing |
+| 550 | Unknown lease or foreign domain (`5.1.1`); recipient on another lease (`5.7.1`) | nothing |
+| 552 | Message over `max_message_bytes` (default 10 MiB), advertised as `SIZE` | nothing |
+| 554 | DATA without a valid recipient | nothing |
+| 500 | Data line longer than 2000 bytes (`5.5.2`) | nothing |
+| 502 | DATA before RCPT TO (library reply) | nothing |
+| 451 | Event store failed, commit queue full or read failure | nothing |
+
+An HTTP request body over `max_body_bytes` (default 1 MiB) is kept truncated with a 413 answer. The capture answers 503 while the event store is failed or cannot record the event. Up to 512 concurrent requests across all lease hosts are served; beyond that the answer is 503.
+
+A lease response status is 200 to 599, the delay is 0 to 10000 ms, a lease has at most 100 routes, and a static body is at most 256 KiB. A file response must use status 200 and a relative path without `.` or `..` segments inside `files.directory`; it is served with Range and HEAD, and a missing file answers 404.
+
+### Memory
+
+The event store (`db_path`) is bounded by `max_store_bytes` (default 512 MiB), counted over the encoded event records and bodies, with the oldest events purged first; `retention_hours` (default 168) purges by age. Purge runs at startup and every minute.
+
+The process: allow about `smtp_sessions` x `max_message_bytes` x 3 for mail in flight, plus 512 x `max_body_bytes` for HTTP capture bodies, plus a fixed base.
+
+The browser: the inbox keeps the last 1000 rows.
+
+### Recipes
+
+```bash
+# a webhook against a lease host
+curl -i -X POST -H 'Content-Type: application/json' -d '{"order":42}' https://demo.<domain>/hook
+
+# a local DNS check when dns_addr is a high port
+dig @127.0.0.1 -p 5353 demo.<domain> TXT
+
+# a mail without any mail client
+python3 -c "import smtplib; s=smtplib.SMTP('<host>', 25); s.ehlo(); s.mail('sender@example.org'); s.rcpt('qa@demo.<domain>'); print(s.data(b'Subject: hello\r\n\r\nfrom the target\r\n'))"
+
+# with swaks when it is installed
+swaks --to qa@demo.<domain> --server <host> --from sender@example.org
+
+# the STARTTLS handshake when a certificate is configured
+openssl s_client -starttls smtp -connect mx.<domain>:25
+```
+
+### Troubleshooting
+
+- A pill reads `off`: the listener is disabled by config (empty `hooks.dns_addr` or `hooks.smtp_addr`; HTTPS is off when no certificate is set).
+- A pill reads `down`: the listener has not started or has shut down.
+- A pill reads `failed`: the bind failed, and the error is written under the pills as `<NAME> failed: <error>`.
+- The status line says the event store failed and lease hosts answer 503: the database at `db_path` could not be opened; check permissions and disk.
+- 421 on mail: the session cap (`smtp_sessions`) is reached, or the connection was idle longer than 60 s.
+- `Lease names answer no address: hooks.public_ip is not set.`: set `hooks.public_ip`.
+- Names do not resolve: the registrar delegation and glue records have not propagated yet.
+- A message is cut at 451 after a minute: the sender was slower than the 60 s read timeout allows.
+- `Could not refresh. Retrying.` in the inbox: the event request failed or timed out (15 s); the inbox retries on the next poll.
+- `This changed elsewhere. Reopen the tab to load the latest version.` on save: another tab or session changed the lease or zone; reopen the tab to load the latest revision.
+
+### Security notes
+
+- Lease hosts are public and unauthenticated by design: anyone who knows or guesses a lease name can send requests to it.
+- Captured content is shown as text, never rendered as HTML.
+- A route that serves a file makes that file public under that path.
+- Keep `db_path` outside `files.directory`; the config rejects it.
+- The management host requires the login and sends its cookie with `SameSite=Strict` and `HttpOnly`; the cookie is `Secure` only on TLS.
+- On plain HTTP the login password and the session cookie travel in the clear.
+
 ## Building
 
 ```bash
