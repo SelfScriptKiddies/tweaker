@@ -464,6 +464,20 @@ func TestEventDetailParsesSMTP(t *testing.T) {
 	if _, ok := raw["parse_error"]; ok {
 		t.Fatalf("http detail carries parse_error: %+v", raw)
 	}
+
+	deepBody := append([]byte("Subject: deep\r\n"), nestedMultipartMessage(11)...)
+	deep, err := svc.Record(context.Background(), Event{Lease: "demo", Proto: ProtoSMTP, SMTP: &SMTPEvent{}}, deepBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deepGot struct {
+		Parsed     *ParsedMessage `json:"parsed"`
+		ParseError string         `json:"parse_error"`
+	}
+	decode(t, call(t, mux, http.MethodGet, fmt.Sprintf("/api/hooks/events/%d", deep.ID), ""), &deepGot)
+	if deepGot.Parsed == nil || deepGot.Parsed.Subject != "deep" || !strings.Contains(deepGot.ParseError, "depth limit") {
+		t.Fatalf("deep detail = %+v", deepGot)
+	}
 }
 
 func TestAPIGuards(t *testing.T) {

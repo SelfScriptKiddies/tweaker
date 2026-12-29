@@ -352,10 +352,11 @@ func (s *Service) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	if e.Proto == ProtoSMTP && len(body) > 0 {
 		parsed, err := parseMessage(body, maxDetailText)
+		if parsed != nil {
+			detail.Parsed = parsed
+		}
 		if err != nil {
 			detail.ParseError = err.Error()
-		} else {
-			detail.Parsed = parsed
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
