@@ -20,6 +20,7 @@ type Runtime struct {
 
 	plain      *webserver.Server
 	secure     *webserver.Server
+	dns        *DNSServer
 	reloader   *CertReloader
 	plainStop  chan struct{}
 	secureStop chan struct{}
@@ -48,6 +49,10 @@ func NewRuntime(cfg config.HooksConfig, fileRoot string, log *zap.Logger, svc *S
 		Capture:        rt.Capture,
 		Lookup:         svc.LookupLease,
 		Unavailable:    func() bool { return svc.Store() == nil },
+	}
+
+	if cfg.DNSAddr != "" {
+		rt.dns = NewDNSServer(cfg, svc, log)
 	}
 
 	plain, err := webserver.New(cfg.HTTPAddr, rt.Router)
@@ -79,6 +84,12 @@ func NewRuntime(cfg config.HooksConfig, fileRoot string, log *zap.Logger, svc *S
 }
 
 func (rt *Runtime) Start() {
+	if rt.dns != nil {
+		if err := rt.dns.Start(); err != nil {
+			rt.log.Error("DNS listener failed", zap.String("addr", rt.cfg.DNSAddr), zap.Error(err))
+			rt.Svc.SetProto("dns", ProtoState{Enabled: true, Addr: rt.cfg.DNSAddr, Status: "failed", Error: err.Error()})
+		}
+	}
 	rt.Svc.SetProto("http", ProtoState{Enabled: true, Addr: rt.plain.Addr().String(), Status: "up"})
 	if rt.secure != nil {
 		rt.Svc.SetProto("https", ProtoState{Enabled: true, Addr: rt.secure.Addr().String(), Status: "up"})
@@ -129,6 +140,13 @@ func (rt *Runtime) ReloadCert() error {
 
 func (rt *Runtime) Shutdown() error {
 	rt.shutdownOnce.Do(func() {
+		if rt.dns != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if err := rt.dns.Shutdown(ctx); err != nil {
+				rt.log.Error("DNS server shutdown failed", zap.Error(err))
+			}
+			cancel()
+		}
 		close(rt.plainStop)
 		if rt.secureStop != nil {
 			close(rt.secureStop)

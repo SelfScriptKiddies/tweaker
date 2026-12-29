@@ -29,6 +29,23 @@ func freePort(t *testing.T) string {
 	return l.Addr().String()
 }
 
+func freeUDPPort(t *testing.T) string {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := pc.LocalAddr().String()
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		pc.Close()
+		t.Fatal(err)
+	}
+	ln.Close()
+	pc.Close()
+	return addr
+}
+
 func TestRuntimeRoutesByHost(t *testing.T) {
 	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
 	cfg.TLSCert, cfg.TLSKey = "", ""
@@ -192,6 +209,25 @@ func TestRuntimeServeResult(t *testing.T) {
 	rt.handleServeResult("https", addr, nil)
 	if !rt.Router.tlsUp.Load() {
 		t.Fatal("a clean stop released the redirect")
+	}
+}
+
+func TestRuntimeStartsDNS(t *testing.T) {
+	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
+	cfg.TLSCert, cfg.TLSKey = "", ""
+	cfg.HTTPAddr, cfg.HTTPSAddr = freePort(t), ""
+	cfg.DNSAddr = freeUDPPort(t)
+	svc := NewService(cfg, zap.NewNop())
+	rt, err := NewRuntime(cfg, t.TempDir(), zap.NewNop(), svc, http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Start()
+	if st := svc.Proto("dns"); st.Status != "up" || st.Addr != cfg.DNSAddr {
+		t.Fatalf("dns proto = %+v", st)
+	}
+	if err := rt.Shutdown(); err != nil {
+		t.Fatal(err)
 	}
 }
 
