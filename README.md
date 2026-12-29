@@ -6,19 +6,19 @@ All-in-one web toolkit for CTF competitions and penetration testing. Single bina
 
 **File Share** - upload, download, browse and manage files through the web UI. Right-click any file to get ready-made download commands for the target (wget, curl, certutil, PowerShell, python, php, /dev/tcp, nc). Public `/dl/` endpoint serves files without auth for easy target retrieval. Right-click `Copy URL` copies the percent-encoded download link. The Host / IP setting in Settings may carry a scheme (`https://host:port`), which the download links use, defaulting to the scheme of the page.
 
-**TCP Catch & Serve** — one-click TCP listeners for file exfiltration (`cat file > /dev/tcp/...`) and delivery (`cat < /dev/tcp/...`) when HTTP isn't available on the target.
+**TCP Catch & Serve** - one-click TCP listeners for file exfiltration (`cat file > /dev/tcp/...`) and delivery (`cat < /dev/tcp/...`) when HTTP isn't available on the target.
 
-**Reverse Shell Manager** — built-in TCP listener accepts reverse shells and bridges them to the browser via WebSocket. Features:
-- **xterm.js terminal** — full ANSI rendering, cursor positioning, colors, Ctrl+C/D/Tab, clipboard
-- **Multiple tabs** — connect to several shells simultaneously, switch between them
-- **Output buffer** — 64KB ring buffer per session, reconnect without losing history
-- **Fullscreen mode** — toggle for focused work
-- **Command templates** — one-click paste of common commands (PTY upgrade, LinPEAS, SUID search, etc.), editable via API
-- **Download/Upload buttons** — paste transfer commands directly into the active shell
+**Reverse Shell Manager** - built-in TCP listener accepts reverse shells and bridges them to the browser via WebSocket. Features:
+- **xterm.js terminal** - full ANSI rendering, cursor positioning, colors, Ctrl+C/D/Tab, clipboard
+- **Multiple tabs** - connect to several shells simultaneously, switch between them
+- **Output buffer** - 64KB ring buffer per session, reconnect without losing history
+- **Fullscreen mode** - toggle for focused work
+- **Command templates** - one-click paste of common commands (PTY upgrade, LinPEAS, SUID search, etc.), editable via API
+- **Download/Upload buttons** - paste transfer commands directly into the active shell
 
-**Shell Generator** — built-in reverse shell payload generator with 30+ templates (Bash, Netcat, Socat, Python, PHP, Perl, Ruby, PowerShell, etc.), filterable by OS, with configurable IP/port/shell.
+**Shell Generator** - built-in reverse shell payload generator with 30+ templates (Bash, Netcat, Socat, Python, PHP, Perl, Ruby, PowerShell, etc.), filterable by OS, with configurable IP/port/shell.
 
-**File Viewer** — chunked text/hex preview with interactive hex dump (byte highlight on hover), lazy-loading for large files.
+**File Viewer** - chunked text/hex preview with interactive hex dump (byte highlight on hover), lazy-loading for large files.
 
 **Webhook inbox** - leased names under a domain the operator owns; every HTTP, DNS and SMTP request to those names is captured and shown live in the inbox; each lease answers with a configured static response, per-path routes or a file from the file share; an authoritative DNS server serves the zone and the TXT records for DNS-01; mail to `<anything>@<lease>.<domain>` is kept with its headers and text.
 
@@ -251,7 +251,7 @@ openssl s_client -starttls smtp -connect mx.<domain>:25
 ## Building
 
 ```bash
-make build           # local binary → bin/tweaker
+make build           # local binary -> bin/tweaker
 make release-all     # all platforms (linux/mac/windows, amd64/arm64)
 make release-linux   # linux amd64 + arm64 only
 ```
