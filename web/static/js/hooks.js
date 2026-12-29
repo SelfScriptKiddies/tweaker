@@ -627,16 +627,18 @@ function prependRows(fresh) {
   for (let i = fresh.length - 1; i >= 0; i--) {
     body.insertBefore(renderEventRow(fresh[i]), body.firstChild);
   }
-  if (inboxTabStopId === 0 && body.firstElementChild) {
-    const first = body.firstElementChild;
-    inboxTabStopId = first.dataset.id;
-    first.tabIndex = 0;
-  }
   if (wrap && scrollTop > 0) {
     wrap.scrollTop = scrollTop + (body.offsetHeight - before);
   }
   while (body.children.length > INBOX_ROW_CAP) {
-    body.removeChild(body.lastElementChild);
+    const last = body.lastElementChild;
+    if (last.dataset.id === String(inboxTabStopId)) inboxTabStopId = 0;
+    body.removeChild(last);
+  }
+  if (inboxTabStopId === 0 && body.firstElementChild) {
+    const first = body.firstElementChild;
+    inboxTabStopId = first.dataset.id;
+    first.tabIndex = 0;
   }
   const empty = document.getElementById("inbox-empty");
   if (empty) {
@@ -1149,6 +1151,7 @@ function renderDNSEventDetail(detail) {
 
   const questionRows = [
     { name: "Name", value: data.name },
+    { name: "Canonical name", value: data.canonical_name },
     { name: "Type", value: data.type },
     { name: "Class", value: data.class },
     { name: "EDNS size", value: data.edns_size },
