@@ -151,10 +151,13 @@ func (rt *Runtime) handleServeResult(name, addr string, err error) {
 	}
 	rt.log.Error("Hooks server error",
 		zap.String("listener", name), zap.String("addr", addr), zap.Error(err))
-	if name == "https" && !errors.Is(err, http.ErrServerClosed) {
-		rt.Router.SetTLSUp(false)
-		rt.log.Error("HTTPS listener stopped, plain port serves the management host again",
-			zap.String("addr", addr), zap.Error(err))
+	if !errors.Is(err, http.ErrServerClosed) {
+		rt.Svc.SetProto(name, ProtoState{Enabled: true, Addr: addr, Status: "failed", Error: err.Error()})
+		if name == "https" {
+			rt.Router.SetTLSUp(false)
+			rt.log.Error("HTTPS listener stopped, plain port serves the management host again",
+				zap.String("addr", addr), zap.Error(err))
+		}
 	}
 }
 

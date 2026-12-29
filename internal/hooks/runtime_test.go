@@ -187,7 +187,9 @@ func TestRuntimeTLS(t *testing.T) {
 
 func TestRuntimeServeResult(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
-	rt := &Runtime{Router: &HostRouter{}, log: zap.New(core)}
+	svc := NewService(testHooksConfig(filepath.Join(t.TempDir(), "hooks.db")), zap.NewNop())
+	t.Cleanup(func() { svc.Shutdown(context.Background()) })
+	rt := &Runtime{Svc: svc, Router: &HostRouter{}, log: zap.New(core)}
 	rt.Router.SetTLSUp(true)
 	addr := "127.0.0.1:8443"
 
@@ -224,6 +226,26 @@ func TestRuntimeServeResult(t *testing.T) {
 	rt.handleServeResult("https", addr, nil)
 	if !rt.Router.tlsUp.Load() {
 		t.Fatal("a clean stop released the redirect")
+	}
+}
+
+func TestRuntimeMarksHTTPListenerFailed(t *testing.T) {
+	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
+	svc := NewService(cfg, zap.NewNop())
+	t.Cleanup(func() { svc.Shutdown(context.Background()) })
+	rt := &Runtime{Svc: svc, Router: &HostRouter{}, log: zap.NewNop()}
+	svc.SetProto("http", ProtoState{Enabled: true, Addr: "127.0.0.1:0", Status: "up"})
+
+	rt.handleServeResult("http", "127.0.0.1:0", errors.New("boom"))
+	st := svc.Proto("http")
+	if st.Status != "failed" || !st.Enabled || st.Addr != "127.0.0.1:0" || st.Error != "boom" {
+		t.Fatalf("http protocol after serve error = %+v", st)
+	}
+
+	svc.SetProto("http", ProtoState{Enabled: true, Addr: "127.0.0.1:0", Status: "up"})
+	rt.handleServeResult("http", "127.0.0.1:0", http.ErrServerClosed)
+	if st := svc.Proto("http"); st.Status != "up" || st.Error != "" {
+		t.Fatalf("http protocol after server closed = %+v", st)
 	}
 }
 
