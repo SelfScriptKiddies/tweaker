@@ -959,7 +959,7 @@ body.hooks-all .inbox-table .lease-col {
   font-size: 12px;
   color: #000;
 }
-details[open] > summary {
+.detail-info[open] > summary {
   background-color: #000;
   color: #fff;
 }

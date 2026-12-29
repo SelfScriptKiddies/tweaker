@@ -728,10 +728,13 @@ async function openEvent(id) {
   renderEventDetail(res.data);
 }
 
+function textOf(v) {
+  return v === undefined || v === null ? "" : String(v);
+}
+
 function renderPairs(pairs) {
   const table = document.createElement("table");
   table.className = "kv-table";
-  const textOf = (v) => (v === undefined || v === null ? "" : String(v));
   for (const pair of pairs || []) {
     const tr = document.createElement("tr");
     const name = document.createElement("td");
@@ -751,8 +754,10 @@ function isEscapableCode(code) {
     code < 0x20 ||
     code === 0x7f ||
     (code >= 0x80 && code <= 0x9f) ||
+    (code >= 0x202a && code <= 0x202e) ||
     code === 0x2028 ||
-    code === 0x2029
+    code === 0x2029 ||
+    (code >= 0x2066 && code <= 0x2069)
   );
 }
 
@@ -816,7 +821,7 @@ function buildBodyView(body, escapes = false) {
     return wrapper;
   }
   const pre = document.createElement("pre");
-  appendRawText(pre, body.data == null ? "" : String(body.data), escapes);
+  appendRawText(pre, body.data, escapes);
   wrapper.appendChild(pre);
   return wrapper;
 }
@@ -825,50 +830,78 @@ const RESPONSE_STATUS_TEXT = {
   200: "OK",
   201: "Created",
   202: "Accepted",
+  203: "Non-Authoritative Information",
   204: "No Content",
+  205: "Reset Content",
   206: "Partial Content",
+  207: "Multi-Status",
+  208: "Already Reported",
+  226: "IM Used",
+  300: "Multiple Choices",
   301: "Moved Permanently",
   302: "Found",
+  303: "See Other",
   304: "Not Modified",
+  305: "Use Proxy",
   307: "Temporary Redirect",
   308: "Permanent Redirect",
   400: "Bad Request",
   401: "Unauthorized",
+  402: "Payment Required",
   403: "Forbidden",
   404: "Not Found",
   405: "Method Not Allowed",
+  406: "Not Acceptable",
+  407: "Proxy Authentication Required",
   408: "Request Timeout",
   409: "Conflict",
   410: "Gone",
-  413: "Content Too Large",
+  411: "Length Required",
+  412: "Precondition Failed",
+  413: "Request Entity Too Large",
+  414: "Request URI Too Long",
   415: "Unsupported Media Type",
+  416: "Requested Range Not Satisfiable",
+  417: "Expectation Failed",
   418: "I'm a teapot",
-  422: "Unprocessable Content",
+  421: "Misdirected Request",
+  422: "Unprocessable Entity",
+  423: "Locked",
+  424: "Failed Dependency",
+  425: "Too Early",
+  426: "Upgrade Required",
+  428: "Precondition Required",
   429: "Too Many Requests",
+  431: "Request Header Fields Too Large",
+  451: "Unavailable For Legal Reasons",
   500: "Internal Server Error",
   501: "Not Implemented",
   502: "Bad Gateway",
   503: "Service Unavailable",
   504: "Gateway Timeout",
+  505: "HTTP Version Not Supported",
+  506: "Variant Also Negotiates",
+  507: "Insufficient Storage",
+  508: "Loop Detected",
+  510: "Not Extended",
+  511: "Network Authentication Required",
 };
 
 function requestHeadLines(http) {
-  const text = (v) => (v === undefined || v === null ? "" : String(v));
-  const lines = [text(http.method) + " " + text(http.target) + " " + text(http.http_version)];
+  const lines = [textOf(http.method) + " " + textOf(http.target) + " " + textOf(http.http_version)];
   for (const h of http.headers || []) {
-    lines.push(text(h && h.name) + ": " + text(h && h.value));
+    lines.push(textOf(h && h.name) + ": " + textOf(h && h.value));
   }
   return lines;
 }
 
 function responseHeadLines(http, resp) {
-  const text = (v) => (v === undefined || v === null ? "" : String(v));
   const reason = RESPONSE_STATUS_TEXT[resp.status];
   const statusLine =
-    text(http.http_version) + " " + text(resp.status) + (reason ? " " + reason : "");
+    textOf(http.http_version) + " " + textOf(resp.status) + (reason ? " " + reason : "");
   const lines = [statusLine];
   for (const h of resp.headers || []) {
-    lines.push(text(h && h.name) + ": " + text(h && h.value));
+    lines.push(textOf(h && h.name) + ": " + textOf(h && h.value));
   }
   return lines;
 }
@@ -879,8 +912,7 @@ function buildRawView(headLines, bodyEl, escapes) {
   const head = document.createElement("pre");
   head.className = "raw-head";
   for (const line of headLines) {
-    appendRawText(head, line, escapes);
-    appendRawText(head, "\n", escapes);
+    appendRawText(head, line + "\n", escapes);
   }
   appendRawText(head, "\n", escapes);
   view.appendChild(head);
@@ -940,6 +972,25 @@ function buildInfoSection(title, rows, query) {
   return details;
 }
 
+function requestRawView(detail) {
+  const http = detail.http || {};
+  return buildRawView(requestHeadLines(http), buildBodyView(detail.body, showEscapes), showEscapes);
+}
+
+function responseRawView(detail) {
+  const http = detail.http || {};
+  const resp = http.response;
+  let body;
+  if (http.method === "HEAD" || resp.status === 204 || resp.status === 304) {
+    body = document.createElement("div");
+    body.className = "hooks-empty";
+    body.textContent = "Body not sent.";
+  } else {
+    body = buildResponseRawBody(resp, showEscapes);
+  }
+  return buildRawView(responseHeadLines(http, resp), body, showEscapes);
+}
+
 function renderHTTPDetail(detail) {
   const http = detail.http || {};
   const fragment = document.createDocumentFragment();
@@ -961,9 +1012,7 @@ function renderHTTPDetail(detail) {
   requestTitle.textContent = "Request";
   requestSection.appendChild(requestTitle);
   requestSection.appendChild(buildInfoSection("Request info", requestRows, http.query));
-  requestSection.appendChild(
-    buildRawView(requestHeadLines(http), buildBodyView(detail.body, showEscapes), showEscapes)
-  );
+  requestSection.appendChild(requestRawView(detail));
   fragment.appendChild(requestSection);
 
   const resp = http.response;
@@ -994,13 +1043,7 @@ function renderHTTPDetail(detail) {
   responseSection.appendChild(responseTitle);
   responseSection.appendChild(buildInfoSection("Response info", responseRows, null));
   if (resp) {
-    responseSection.appendChild(
-      buildRawView(
-        responseHeadLines(http, resp),
-        buildResponseRawBody(resp, showEscapes),
-        showEscapes
-      )
-    );
+    responseSection.appendChild(responseRawView(detail));
   } else {
     const notice = document.createElement("div");
     notice.className = "hooks-empty";
@@ -1063,11 +1106,22 @@ function renderEventDetail(detail) {
     toggleBtn.setAttribute("aria-pressed", showEscapes ? "true" : "false");
     toggleBtn.addEventListener("click", () => {
       showEscapes = !showEscapes;
-      const current = hooksState.currentDetail;
-      if (!current) return;
-      renderEventDetail(current);
-      const next = document.querySelector("#event-detail .detail-toggle");
-      if (next) next.focus();
+      toggleBtn.setAttribute("aria-pressed", showEscapes ? "true" : "false");
+      const views = document.querySelectorAll("#event-detail .detail-section .raw-view");
+      const requestView = views[0];
+      if (requestView) {
+        const nextRequest = requestRawView(detail);
+        const hexBody = requestView.querySelector(".event-body");
+        if (hexBody && hexBody.querySelector(".hex-line")) {
+          const freshBody = nextRequest.querySelector(".event-body");
+          if (freshBody) freshBody.replaceWith(hexBody);
+        }
+        requestView.replaceWith(nextRequest);
+      }
+      const responseView = views[1];
+      if (responseView && detail.http && detail.http.response) {
+        responseView.replaceWith(responseRawView(detail));
+      }
     });
     actions.appendChild(toggleBtn);
   }
