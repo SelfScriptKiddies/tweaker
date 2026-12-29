@@ -25,14 +25,24 @@ type HTTPSummary struct {
 	Truncated bool   `json:"truncated"`
 }
 
+type HTTPResponse struct {
+	Status    int    `json:"status"`
+	Headers   []Pair `json:"headers"`
+	Size      int    `json:"size"`
+	Body      string `json:"body,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	File      string `json:"file,omitempty"`
+}
+
 type HTTPEvent struct {
 	HTTPSummary
-	Path        string `json:"path"`
-	Query       []Pair `json:"query"`
-	Headers     []Pair `json:"headers"`
-	HTTPVersion string `json:"http_version"`
-	TLS         string `json:"tls"`
-	ContentType string `json:"content_type"`
+	Path        string        `json:"path"`
+	Query       []Pair        `json:"query"`
+	Headers     []Pair        `json:"headers"`
+	HTTPVersion string        `json:"http_version"`
+	TLS         string        `json:"tls"`
+	ContentType string        `json:"content_type"`
+	Response    *HTTPResponse `json:"response,omitempty"`
 }
 
 type DNSSummary struct {

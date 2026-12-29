@@ -381,3 +381,71 @@ func TestCaptureStoreFailure(t *testing.T) {
 		t.Fatalf("status = %d, want 503", w.Code)
 	}
 }
+
+func TestCaptureRecordsResponseSnapshot(t *testing.T) {
+	svc := testService(t)
+	l, _ := svc.CreateLease("demo")
+	l.CORS = true
+	l.Routes = []Route{
+		{Path: "/json", Response: Response{Status: 201, Headers: []Header{{Name: "Content-Type", Value: "application/json"}}, Body: `{"id":42}`}},
+		{Path: "/big", Response: Response{Status: 200, Body: strings.Repeat("x", 5000)}},
+	}
+	l = captureLease(t, svc, l)
+	c := NewCapture(svc, 1<<20, 512)
+
+	w := httptest.NewRecorder()
+	r := captureRequest("GET", "/anything", nil, l)
+	r.Header.Set("Origin", "https://other.example")
+	c.ServeHTTP(w, r)
+	c.ServeHTTP(httptest.NewRecorder(), captureRequest("POST", "/json", nil, l))
+	c.ServeHTTP(httptest.NewRecorder(), captureRequest("GET", "/big", nil, l))
+	w = httptest.NewRecorder()
+	r = captureRequest("OPTIONS", "/json", nil, l)
+	r.Header.Set("Origin", "https://other.example")
+	r.Header.Set("Access-Control-Request-Method", "POST")
+	c.ServeHTTP(w, r)
+	if w.Code != 204 || w.Body.String() != "" {
+		t.Fatalf("preflight = %d %q", w.Code, w.Body.String())
+	}
+	NewCapture(svc, 4, 512).ServeHTTP(httptest.NewRecorder(), captureRequest("POST", "/big", strings.NewReader("12345"), l))
+
+	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	if len(events) != 5 {
+		t.Fatalf("events = %d, want 5", len(events))
+	}
+	truncated, preflight, big, json, plain := events[0].HTTP, events[1].HTTP, events[2].HTTP, events[3].HTTP, events[4].HTTP
+	if plain.Response == nil || plain.Response.Status != 200 || plain.Response.Size != 0 || plain.Response.Body != "" {
+		t.Fatalf("plain snapshot = %+v", plain.Response)
+	}
+	if !reflect.DeepEqual(plain.Response.Headers, []Pair{
+		{Name: "Access-Control-Allow-Origin", Value: "*"},
+		{Name: "Content-Type", Value: "text/plain; charset=utf-8"},
+		{Name: "Vary", Value: "Origin"},
+	}) {
+		t.Fatalf("plain headers = %+v", plain.Response.Headers)
+	}
+	if json.Response.Status != 201 || json.Response.Body != `{"id":42}` || json.Response.Size != 9 {
+		t.Fatalf("json snapshot = %+v", json.Response)
+	}
+	if pairValue(json.Response.Headers, "Content-Type") != "application/json" || pairValue(json.Response.Headers, "Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("json headers = %+v", json.Response.Headers)
+	}
+	if big.Response.Size != 5000 || !big.Response.Truncated || len(big.Response.Body) != 4096 {
+		t.Fatalf("big snapshot = size %d truncated %v body %d", big.Response.Size, big.Response.Truncated, len(big.Response.Body))
+	}
+	if preflight.Response.Status != 204 || preflight.Response.Body != "" || pairValue(preflight.Response.Headers, "Access-Control-Allow-Methods") != "POST" || pairValue(preflight.Response.Headers, "Access-Control-Allow-Headers") != "*" || pairValue(preflight.Response.Headers, "Access-Control-Max-Age") != "600" {
+		t.Fatalf("preflight snapshot = %+v", preflight.Response)
+	}
+	if truncated.Status != 413 || truncated.Response.Status != 413 || truncated.Response.Body != "request body too large\n" || pairValue(truncated.Response.Headers, "X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("truncated snapshot = %+v", truncated.Response)
+	}
+}
+
+func pairValue(pairs []Pair, name string) string {
+	for _, p := range pairs {
+		if strings.EqualFold(p.Name, name) {
+			return p.Value
+		}
+	}
+	return ""
+}

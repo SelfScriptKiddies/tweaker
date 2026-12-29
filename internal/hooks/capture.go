@@ -80,13 +80,7 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, route := selectResponse(l, r.URL.EscapedPath())
-	status := resp.Status
-	if isPreflight(r, l.CORS) {
-		status = http.StatusNoContent
-	}
-	if truncated {
-		status = http.StatusRequestEntityTooLarge
-	}
+	plan := planResponse(r, resp, l.CORS, truncated)
 
 	e := Event{
 		Lease: l.Label,
@@ -96,7 +90,7 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			HTTPSummary: HTTPSummary{
 				Method:    r.Method,
 				Target:    r.URL.RequestURI(),
-				Status:    status,
+				Status:    plan.status,
 				Route:     route,
 				Size:      len(body),
 				Truncated: truncated,
@@ -107,6 +101,7 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			HTTPVersion: r.Proto,
 			TLS:         tlsVersionName(r.TLS),
 			ContentType: r.Header.Get("Content-Type"),
+			Response:    plan.snapshot(),
 		},
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
@@ -116,11 +111,7 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "service unavailable", l.CORS)
 		return
 	}
-	if truncated {
-		writeError(w, http.StatusRequestEntityTooLarge, "request body too large", l.CORS)
-		return
-	}
-	writeResponse(r.Context(), w, r, resp, l.CORS)
+	plan.write(r.Context(), w, r)
 }
 
 func selectResponse(l Lease, escapedPath string) (Response, string) {
@@ -198,9 +189,21 @@ func writeError(w http.ResponseWriter, status int, message string, cors bool) {
 	http.Error(w, message, status)
 }
 
-func writeResponse(ctx context.Context, w http.ResponseWriter, r *http.Request, resp Response, cors bool) {
+const respBodyCap = 4096
+
+type plannedResponse struct {
+	status        int
+	header        http.Header
+	body          string
+	fullBody      string
+	size          int
+	bodyTruncated bool
+	delay         time.Duration
+}
+
+func planResponse(r *http.Request, resp Response, cors bool, truncated bool) *plannedResponse {
 	if isPreflight(r, cors) {
-		h := w.Header()
+		h := make(http.Header)
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Access-Control-Allow-Methods", r.Header.Get("Access-Control-Request-Method"))
 		allowHeaders := r.Header.Get("Access-Control-Request-Headers")
@@ -210,19 +213,26 @@ func writeResponse(ctx context.Context, w http.ResponseWriter, r *http.Request, 
 		h.Set("Access-Control-Allow-Headers", allowHeaders)
 		h.Set("Access-Control-Max-Age", "600")
 		addVaryOrigin(h)
-		w.WriteHeader(http.StatusNoContent)
-		return
+		return &plannedResponse{status: http.StatusNoContent, header: h}
 	}
-	if resp.DelayMS > 0 {
-		timer := time.NewTimer(time.Duration(resp.DelayMS) * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			return
+	if truncated {
+		const msg = "request body too large\n"
+		h := make(http.Header)
+		h.Set("Content-Type", "text/plain; charset=utf-8")
+		h.Set("X-Content-Type-Options", "nosniff")
+		if cors {
+			h.Set("Access-Control-Allow-Origin", "*")
+			addVaryOrigin(h)
+		}
+		return &plannedResponse{
+			status:   http.StatusRequestEntityTooLarge,
+			header:   h,
+			body:     msg,
+			fullBody: msg,
+			size:     len(msg),
 		}
 	}
-	h := w.Header()
+	h := make(http.Header)
 	for _, hd := range resp.Headers {
 		h.Set(hd.Name, hd.Value)
 	}
@@ -235,11 +245,51 @@ func writeResponse(ctx context.Context, w http.ResponseWriter, r *http.Request, 
 		}
 		addVaryOrigin(h)
 	}
-	w.WriteHeader(resp.Status)
-	if r.Method == http.MethodHead || bodyless(resp.Status) {
+	p := &plannedResponse{
+		status:   resp.Status,
+		header:   h,
+		fullBody: resp.Body,
+		size:     len(resp.Body),
+		delay:    time.Duration(resp.DelayMS) * time.Millisecond,
+	}
+	if len(resp.Body) > respBodyCap {
+		p.body = resp.Body[:respBodyCap]
+		p.bodyTruncated = true
+	} else {
+		p.body = resp.Body
+	}
+	return p
+}
+
+func (p *plannedResponse) write(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	if p.delay > 0 {
+		timer := time.NewTimer(p.delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+	h := w.Header()
+	for name, values := range p.header {
+		h[name] = append([]string(nil), values...)
+	}
+	w.WriteHeader(p.status)
+	if r.Method == http.MethodHead || bodyless(p.status) {
 		return
 	}
-	_, _ = io.WriteString(w, resp.Body)
+	_, _ = io.WriteString(w, p.fullBody)
+}
+
+func (p *plannedResponse) snapshot() *HTTPResponse {
+	return &HTTPResponse{
+		Status:    p.status,
+		Headers:   sortedPairs(p.header),
+		Size:      p.size,
+		Body:      p.body,
+		Truncated: p.bodyTruncated,
+	}
 }
 
 func bodyless(status int) bool {
