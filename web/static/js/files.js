@@ -226,16 +226,19 @@ viewerHexBtn.onclick = () => {
 };
 
 // === Context Menu ===
+function fileURL(path) {
+  return "http://" + getHost() + "/dl" + path;
+}
+
 function showCtxMenu(x, y, filename) {
   ctxMenu.style.top = y + "px";
   ctxMenu.style.left = x + "px";
   ctxMenu.style.display = "block";
 
-  const host = getHost();
   const hostname = getHostname();
   const filePath =
     currentPath === "/" ? "/" + filename : currentPath + "/" + filename;
-  const url = "http://" + host + "/dl" + filePath;
+  const url = fileURL(filePath);
 
   const linuxEl = document.getElementById("linux-cmds");
   linuxEl.innerHTML = "";
@@ -314,6 +317,8 @@ ctxMenu.querySelectorAll("li[data-action]").forEach((item) => {
       viewFile(filePath, currentFile, "text");
     } else if (action === "download") {
       window.open("/api/files/download?path=" + encodeURIComponent(filePath));
+    } else if (action === "copy-url") {
+      copyText(fileURL(filePath));
     } else if (action === "rename") {
       const newName = prompt("New name:", currentFile);
       if (!newName || newName === currentFile) return;
