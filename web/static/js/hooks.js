@@ -804,7 +804,7 @@ function renderDetailTabs(defs) {
 function buildResponseBodyView(resp) {
   const wrapper = document.createElement("div");
   wrapper.className = "event-body";
-  if (resp.file) {
+  if (resp.file && !resp.body) {
     const notice = document.createElement("div");
     notice.className = "hooks-empty";
     notice.textContent = "File response. The file is not stored with the event.";
@@ -1075,14 +1075,14 @@ function isValidFilePath(value) {
     const code = value.charCodeAt(i);
     if (code < 0x20 || code === 0x7f || value[i] === "\\") return false;
   }
-  if (value.startsWith("/") || value.startsWith("..")) return false;
+  if (value.startsWith("/")) return false;
   for (const segment of value.split("/")) {
     if (segment === "" || segment === "." || segment === "..") return false;
   }
   return true;
 }
 
-function validateResponseFields(prefix, response) {
+function validateResponseFields(prefix, response, kind) {
   const errors = [];
   if (!Number.isInteger(response.status) || response.status < 200 || response.status > 599) {
     errors.push({ field: prefix + ".status", message: "status must be between 200 and 599" });
@@ -1090,8 +1090,11 @@ function validateResponseFields(prefix, response) {
   if (!Number.isInteger(response.delay_ms) || response.delay_ms < 0 || response.delay_ms > 10000) {
     errors.push({ field: prefix + ".delay_ms", message: "delay must be between 0 and 10000 ms" });
   }
-  if (response.file) {
-    if (!isValidFilePath(response.file)) {
+  const bodyKind = kind === undefined ? (response.file ? "file" : "text") : kind;
+  if (bodyKind === "file") {
+    if (response.file === "") {
+      errors.push({ field: prefix + ".file", message: "file path is required" });
+    } else if (!isValidFilePath(response.file)) {
       errors.push({
         field: prefix + ".file",
         message: "file path must be a relative path without . or .. segments",
@@ -1462,7 +1465,8 @@ function responseFields(prefix, initialResponse) {
     };
   };
 
-  return { root: root, collect: collect };
+  const kind = () => kindSelect.value;
+  return { root: root, collect: collect, kind: kind };
 }
 
 async function renderResponseTab() {
@@ -1576,6 +1580,7 @@ function flushRouteEditor() {
   if (!route) return;
   route.path = responseRoutePathInput.value;
   route.response = responseRouteFields.collect();
+  route.kind = responseRouteFields.kind();
 }
 
 function renderRoutesArea() {
@@ -1724,14 +1729,15 @@ async function saveLeaseConfig() {
     response: route.response,
   }));
 
-  const errors = validateResponseFields("default", defaultResponse);
+  const errors = validateResponseFields("default", defaultResponse, responseDefaultFields.kind());
   routes.forEach((route, index) => {
     if (!route.path.startsWith("/")) {
       errors.push({ field: "routes[" + index + "].path", message: "path must start with /" });
     }
     const responseErrors = validateResponseFields(
       "routes[" + index + "].response",
-      route.response
+      route.response,
+      route.kind
     );
     for (const item of responseErrors) errors.push(item);
   });

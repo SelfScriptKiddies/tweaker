@@ -227,7 +227,8 @@ viewerHexBtn.onclick = () => {
 
 // === Context Menu ===
 function fileURL(path) {
-  return "http://" + getHost() + "/dl" + path;
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  return "http://" + getHost() + "/dl" + encoded;
 }
 
 function showCtxMenu(x, y, filename) {
