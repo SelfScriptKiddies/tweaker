@@ -36,8 +36,16 @@ const settingHost = document.getElementById("setting-host");
 const templateSelect = document.getElementById("template-select");
 
 // === Host helpers ===
+function getScheme() {
+  const stored = (localStorage.getItem("tweaker_host") || "").toLowerCase();
+  if (stored.startsWith("https://")) return "https";
+  if (stored.startsWith("http://")) return "http";
+  return location.protocol.replace(/:$/, "");
+}
 function getHost() {
-  return localStorage.getItem("tweaker_host") || location.host;
+  const stored = localStorage.getItem("tweaker_host");
+  if (!stored) return location.host;
+  return stored.replace(/^https?:\/\//i, "");
 }
 function getHostname() {
   const h = getHost();

@@ -134,8 +134,8 @@
     <div id="settings-panel" class="content hidden">
       <div class="settings-section">
         <label class="settings-label" for="setting-host">Host / IP for commands</label>
-        <input id="setting-host" class="settings-input" type="text" placeholder="e.g. 10.10.14.5:8080">
-        <div class="settings-hint">Used in wget, curl, certutil, /dev/tcp commands.<br>Include port if non-standard. Leave empty to use current address.</div>
+        <input id="setting-host" class="settings-input" type="text" placeholder="e.g. 10.10.14.5:8080 or https://10.10.14.5:8443">
+        <div class="settings-hint">Used in wget, curl, certutil and /dev/tcp commands and in the download links.<br>Include the port if non-standard. A scheme (http:// or https://) sets the scheme of the download links; without one the scheme of this page is used. Leave empty to use current address.</div>
       </div>
       <div class="settings-section">
         <label class="settings-label" for="setting-shell-port">Shell listener port</label>

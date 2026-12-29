@@ -1138,19 +1138,19 @@ function renderEventDetail(detail) {
     const rawBtn = document.createElement("button");
     rawBtn.type = "button";
     rawBtn.className = "file-share-button";
-    rawBtn.textContent = "Download raw";
+    rawBtn.textContent = "Download request body";
     rawBtn.addEventListener("click", async () => {
       const url = "/api/hooks/events/" + encodeURIComponent(detail.id) + "/raw";
       let blob;
       try {
         const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
         if (!res.ok) {
-          showDetailMessage("Could not download the event.");
+          showDetailMessage("Could not download the request body.");
           return;
         }
         blob = await res.blob();
       } catch (_) {
-        showDetailMessage("Could not download the event.");
+        showDetailMessage("Could not download the request body.");
         return;
       }
       const blobUrl = URL.createObjectURL(blob);
