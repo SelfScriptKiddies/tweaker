@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,18 +30,32 @@ func freePort(t *testing.T) string {
 	return l.Addr().String()
 }
 
+func listenUDPTCPPair(t *testing.T) (pc net.PacketConn, ln net.Listener, addr string) {
+	t.Helper()
+	var err error
+	for attempt := 0; attempt < 25; attempt++ {
+		pc, err = net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr = pc.LocalAddr().String()
+		ln, err = net.Listen("tcp", addr)
+		if err == nil {
+			return pc, ln, addr
+		}
+		pc.Close()
+		if !errors.Is(err, syscall.EADDRINUSE) || attempt == 24 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("listen TCP on %s: %v", addr, err)
+	return nil, nil, ""
+}
+
 func freeUDPPort(t *testing.T) string {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := pc.LocalAddr().String()
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		pc.Close()
-		t.Fatal(err)
-	}
+	pc, ln, addr := listenUDPTCPPair(t)
 	ln.Close()
 	pc.Close()
 	return addr

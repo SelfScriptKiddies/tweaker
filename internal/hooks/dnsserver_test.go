@@ -17,16 +17,7 @@ import (
 
 func startDNSServer(t *testing.T, svc *Service) (addr string, stop func()) {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr = pc.LocalAddr().String()
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		pc.Close()
-		t.Fatal(err)
-	}
+	pc, ln, addr := listenUDPTCPPair(t)
 	srv := NewDNSServer(testHooksConfig(filepath.Join(t.TempDir(), "hooks.db")), svc, zap.NewNop())
 	if err := srv.StartOn(pc, ln); err != nil {
 		pc.Close()
@@ -259,17 +250,9 @@ func TestDNSServerStoreFailed(t *testing.T) {
 
 func TestDNSServerShutdownTwice(t *testing.T) {
 	svc := testService(t)
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
-		pc.Close()
-		t.Fatal(err)
-	}
+	pc, ln, addr := listenUDPTCPPair(t)
 	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
-	cfg.DNSAddr = pc.LocalAddr().String()
+	cfg.DNSAddr = addr
 	srv := NewDNSServer(cfg, svc, zap.NewNop())
 	if err := srv.StartOn(pc, ln); err != nil {
 		pc.Close()
