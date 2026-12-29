@@ -871,7 +871,7 @@ function renderEventDetail(detail) {
         { name: "Content type", value: responseContentType }
       );
       if (resp.file) responseRows.push({ name: "File", value: resp.file });
-      responseRows.push({ name: "Body truncated", value: resp.truncated ? "yes" : "" });
+      if (resp.truncated) responseRows.push({ name: "Body truncated", value: "yes" });
     }
     const responseSection = document.createElement("div");
     responseSection.className = "detail-section last";
