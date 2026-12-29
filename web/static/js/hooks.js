@@ -1730,7 +1730,7 @@ async function saveLeaseConfig() {
   }));
 
   const errors = validateResponseFields("default", defaultResponse, responseDefaultFields.kind());
-  routes.forEach((route, index) => {
+  responseRoutes.forEach((route, index) => {
     if (!route.path.startsWith("/")) {
       errors.push({ field: "routes[" + index + "].path", message: "path must start with /" });
     }
