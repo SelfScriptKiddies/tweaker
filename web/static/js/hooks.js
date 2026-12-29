@@ -763,6 +763,62 @@ function buildBodyView(body) {
   return wrapper;
 }
 
+function renderDetailTabs(defs) {
+  const tabs = document.createElement("div");
+  tabs.className = "detail-tabs";
+  const content = document.createElement("div");
+  const buttons = [];
+  const show = (index) => {
+    buttons.forEach((btn, i) => {
+      const active = i === index;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    content.textContent = "";
+    content.appendChild(defs[index].build());
+  };
+  defs.forEach((def, index) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "detail-tab";
+    btn.textContent = def.label;
+    btn.addEventListener("click", () => show(index));
+    buttons.push(btn);
+    tabs.appendChild(btn);
+  });
+  if (defs.length) show(0);
+  return { tabs, content };
+}
+
+function buildResponseBodyView(resp) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "event-body";
+  if (resp.file) {
+    const notice = document.createElement("div");
+    notice.className = "hooks-empty";
+    notice.textContent = "File response. The file is not stored with the event.";
+    wrapper.appendChild(notice);
+    return wrapper;
+  }
+  if (resp.truncated) {
+    const notice = document.createElement("div");
+    notice.className = "hooks-empty";
+    notice.textContent = "Showing the first 4096 bytes of " + formatSize(resp.size);
+    wrapper.appendChild(notice);
+  }
+  if (resp.truncated || resp.body) {
+    const pre = document.createElement("pre");
+    pre.textContent = resp.body == null ? "" : String(resp.body);
+    wrapper.appendChild(pre);
+    return wrapper;
+  }
+  const notice = document.createElement("div");
+  notice.className = "hooks-empty";
+  notice.textContent = "Empty body.";
+  wrapper.appendChild(notice);
+  return wrapper;
+}
+
 function renderEventDetail(detail) {
   const el = document.getElementById("event-detail");
   if (!el) return;
@@ -771,46 +827,73 @@ function renderEventDetail(detail) {
 
   if (proto === "http") {
     const http = detail.http || {};
-    const rows = [
+    const requestRows = [
       { name: "Method", value: http.method },
-      { name: "Path", value: http.path },
-      { name: "Status", value: http.status },
-      { name: "Route", value: http.route },
-      { name: "Size", value: http.size },
-      { name: "Truncated", value: http.truncated ? "yes" : "no" },
+      { name: "Target", value: http.target },
       { name: "Source", value: peerSource(detail.peer) },
       { name: "HTTP version", value: http.http_version },
       { name: "TLS", value: http.tls },
       { name: "Content type", value: http.content_type },
+      { name: "Body size", value: formatSize(http.size) },
+      { name: "Body truncated", value: http.truncated ? "yes" : "no" },
     ];
-    el.appendChild(renderPairs(rows));
-
-    const tabs = document.createElement("div");
-    tabs.className = "detail-tabs";
-    const content = document.createElement("div");
-    const defs = [
+    const requestSection = document.createElement("div");
+    requestSection.className = "detail-section";
+    const requestTitle = document.createElement("div");
+    requestTitle.className = "detail-title";
+    requestTitle.textContent = "Request";
+    requestSection.appendChild(requestTitle);
+    requestSection.appendChild(renderPairs(requestRows));
+    const requestTabs = renderDetailTabs([
       { label: "Headers", build: () => renderPairs(http.headers || []) },
       { label: "Query", build: () => renderPairs(http.query || []) },
       { label: "Body", build: () => buildBodyView(detail.body) },
+    ]);
+    requestSection.appendChild(requestTabs.tabs);
+    requestSection.appendChild(requestTabs.content);
+    el.appendChild(requestSection);
+
+    const resp = http.response;
+    const responseRows = [
+      { name: "Status", value: http.status },
+      { name: "Route", value: http.route },
     ];
-    const buttons = [];
-    const show = (index) => {
-      buttons.forEach((btn, i) => btn.classList.toggle("active", i === index));
-      content.textContent = "";
-      content.appendChild(defs[index].build());
-    };
-    defs.forEach((def, index) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "detail-tab";
-      btn.textContent = def.label;
-      btn.addEventListener("click", () => show(index));
-      buttons.push(btn);
-      tabs.appendChild(btn);
-    });
-    el.appendChild(tabs);
-    el.appendChild(content);
-    show(0);
+    if (resp) {
+      let responseContentType = "";
+      for (const h of resp.headers || []) {
+        if (h && String(h.name || "").toLowerCase() === "content-type") {
+          responseContentType = h.value;
+          break;
+        }
+      }
+      responseRows.push(
+        { name: "Size", value: formatSize(resp.size) },
+        { name: "Content type", value: responseContentType }
+      );
+      if (resp.file) responseRows.push({ name: "File", value: resp.file });
+      responseRows.push({ name: "Body truncated", value: resp.truncated ? "yes" : "" });
+    }
+    const responseSection = document.createElement("div");
+    responseSection.className = "detail-section last";
+    const responseTitle = document.createElement("div");
+    responseTitle.className = "detail-title";
+    responseTitle.textContent = "Response";
+    responseSection.appendChild(responseTitle);
+    responseSection.appendChild(renderPairs(responseRows));
+    if (resp) {
+      const responseTabs = renderDetailTabs([
+        { label: "Headers", build: () => renderPairs(resp.headers || []) },
+        { label: "Body", build: () => buildResponseBodyView(resp) },
+      ]);
+      responseSection.appendChild(responseTabs.tabs);
+      responseSection.appendChild(responseTabs.content);
+    } else {
+      const notice = document.createElement("div");
+      notice.className = "hooks-empty";
+      notice.textContent = "The response was not recorded for this event.";
+      responseSection.appendChild(notice);
+    }
+    el.appendChild(responseSection);
   } else {
     const data = detail[proto] || {};
     let rows;
