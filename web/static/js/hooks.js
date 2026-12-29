@@ -1252,7 +1252,7 @@ function responseFields(prefix, initialResponse) {
     kindSelect.appendChild(option);
   }
   kindSelect.value = initial.file !== "" ? "file" : "text";
-  addField("Body", kindSelect);
+  addField("Body kind", kindSelect);
 
   const split = splitContentTypeHeaders(initial.headers);
   let selectedContentType = "";
