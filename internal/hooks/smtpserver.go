@@ -20,17 +20,22 @@ import (
 	"go.uber.org/zap"
 )
 
+const maxStoredHeaders = 32
+
 type SMTPServer struct {
-	cfg      config.HooksConfig
-	svc      *Service
-	log      *zap.Logger
-	srv      *smtp.Server
-	sessions chan struct{}
+	cfg        config.HooksConfig
+	svc        *Service
+	log        *zap.Logger
+	srv        *smtp.Server
+	sessions   chan struct{}
+	rejectWarn *warnLimiter
 
 	mu       sync.Mutex
 	ln       net.Listener
 	stopping bool
 	stopped  bool
+	conns    map[*smtp.Conn]struct{}
+	rejected int64
 }
 
 type smtpLogAdapter struct {
@@ -49,11 +54,16 @@ func NewSMTPServer(cfg config.HooksConfig, svc *Service, log *zap.Logger, tlsCon
 	if log == nil {
 		log = zap.NewNop()
 	}
+	if cfg.SMTPSessions < 1 {
+		cfg.SMTPSessions = 1
+	}
 	s := &SMTPServer{
-		cfg:      cfg,
-		svc:      svc,
-		log:      log,
-		sessions: make(chan struct{}, cfg.SMTPSessions),
+		cfg:        cfg,
+		svc:        svc,
+		log:        log,
+		sessions:   make(chan struct{}, cfg.SMTPSessions),
+		rejectWarn: newWarnLimiter(time.Minute),
+		conns:      make(map[*smtp.Conn]struct{}),
 	}
 	srv := smtp.NewServer(s)
 	srv.Domain = "mx." + cfg.Domain
@@ -117,10 +127,19 @@ func (s *SMTPServer) Shutdown(ctx context.Context) error {
 	s.stopped = true
 	s.stopping = true
 	ln := s.ln
+	conns := make([]*smtp.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
 	s.mu.Unlock()
 
 	if ln != nil {
 		ln.Close()
+	}
+	for _, c := range conns {
+		if c != nil && c.Conn() != nil {
+			_ = c.Conn().Close()
+		}
 	}
 	err := s.srv.Shutdown(ctx)
 	if errors.Is(err, smtp.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
@@ -132,17 +151,41 @@ func (s *SMTPServer) Shutdown(ctx context.Context) error {
 	return err
 }
 
+func (s *SMTPServer) countRejected() {
+	s.mu.Lock()
+	s.rejected++
+	s.mu.Unlock()
+	if s.rejectWarn == nil || !s.rejectWarn.allow(time.Now()) {
+		return
+	}
+	s.mu.Lock()
+	count := s.rejected
+	s.rejected = 0
+	s.mu.Unlock()
+	s.log.Warn("smtp session cap reached", zap.Int64("count", count))
+}
+
 func (s *SMTPServer) NewSession(c *smtp.Conn) (smtp.Session, error) {
 	select {
 	case s.sessions <- struct{}{}:
 	default:
 		c.Reject()
+		s.countRejected()
 		return nil, errors.New("too many smtp sessions")
 	}
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		<-s.sessions
+		c.Reject()
+		return nil, errors.New("smtp server is stopping")
+	}
+	s.conns[c] = struct{}{}
+	s.mu.Unlock()
 	_, isTLS := c.TLSConnectionState()
 	return &smtpSession{
 		srv:  s,
-		helo: c.Hostname(),
+		conn: c,
 		tls:  isTLS,
 		peer: c.Conn().RemoteAddr().String(),
 	}, nil
@@ -150,7 +193,7 @@ func (s *SMTPServer) NewSession(c *smtp.Conn) (smtp.Session, error) {
 
 type smtpSession struct {
 	srv  *SMTPServer
-	helo string
+	conn *smtp.Conn
 	tls  bool
 	peer string
 
@@ -168,7 +211,12 @@ func (s *smtpSession) Reset() {
 }
 
 func (s *smtpSession) Logout() error {
-	s.releaseOnce.Do(func() { <-s.srv.sessions })
+	s.releaseOnce.Do(func() {
+		<-s.srv.sessions
+		s.srv.mu.Lock()
+		delete(s.srv.conns, s.conn)
+		s.srv.mu.Unlock()
+	})
 	return nil
 }
 
@@ -180,32 +228,28 @@ func (s *smtpSession) Mail(from string, _ *smtp.MailOptions) error {
 }
 
 func (s *smtpSession) Rcpt(to string, _ *smtp.RcptOptions) error {
-	addr, err := mail.ParseAddress(to)
-	if err != nil {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 5, 1}, Message: "unknown lease"}
+	at := strings.LastIndex(to, "@")
+	if at <= 0 || at == len(to)-1 {
+		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "unknown lease"}
 	}
-	at := strings.LastIndex(addr.Address, "@")
-	if at <= 0 || at == len(addr.Address)-1 {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 5, 1}, Message: "unknown lease"}
-	}
-	local := addr.Address[:at]
-	host := strings.ToLower(addr.Address[at+1:])
+	local := to[:at]
+	host := strings.TrimSuffix(strings.ToLower(to[at+1:]), ".")
 	domain := strings.ToLower(s.srv.cfg.Domain)
-	if !strings.HasSuffix(host, "."+domain) {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 5, 1}, Message: "unknown lease"}
+	if host == "" || !strings.HasSuffix(host, "."+domain) {
+		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "unknown lease"}
 	}
 	label := strings.TrimSuffix(host, "."+domain)
 	if label == "" || strings.Contains(label, ".") {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 5, 1}, Message: "unknown lease"}
+		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "unknown lease"}
 	}
 	if s.lease != "" && s.lease != label {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 5, 1}, Message: "recipient is on another lease"}
+		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "recipient is on another lease"}
 	}
 	if _, err := s.srv.svc.Lease(label); err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 5, 1}, Message: "unknown lease"}
+			return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "unknown lease"}
 		}
-		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 5, 1}, Message: "temporary failure"}
+		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 1}, Message: "temporary failure"}
 	}
 	if s.lease == "" {
 		s.lease = label
@@ -224,7 +268,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 		return &smtp.SMTPError{Code: 552, EnhancedCode: smtp.EnhancedCode{5, 3, 4}, Message: "max message size exceeded"}
 	}
 	if errors.Is(err, smtp.ErrTooLongLine) {
-		return &smtp.SMTPError{Code: 500, EnhancedCode: smtp.EnhancedCode{5, 4, 0}, Message: "line too long"}
+		return &smtp.SMTPError{Code: 500, EnhancedCode: smtp.EnhancedCode{5, 5, 2}, Message: "line too long"}
 	}
 	if err != nil {
 		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 5, 1}, Message: "temporary failure"}
@@ -236,11 +280,17 @@ func (s *smtpSession) Data(r io.Reader) error {
 		header := textproto.MIMEHeader(msg.Header)
 		for _, name := range []string{"Subject", "From", "To", "Cc", "Date", "Message-ID"} {
 			for _, value := range header.Values(name) {
-				headers = append(headers, Pair{Name: name, Value: value})
+				if len(headers) >= maxStoredHeaders {
+					break
+				}
+				headers = append(headers, Pair{Name: name, Value: truncateRunes(value, maxHeaderBytes)})
+			}
+			if len(headers) >= maxStoredHeaders {
+				break
 			}
 		}
 		dec := &mime.WordDecoder{CharsetReader: messageCharsetReader}
-		subject = decodeHeader(dec, msg.Header.Get("Subject"))
+		subject = truncateRunes(decodeHeader(dec, msg.Header.Get("Subject")), maxSubjectBytes)
 	}
 
 	event := Event{
@@ -251,7 +301,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 			SMTPSummary: SMTPSummary{
 				From:    s.from,
 				Rcpt:    append([]string(nil), s.rcpts...),
-				Helo:    s.helo,
+				Helo:    s.conn.Hostname(),
 				Size:    len(data),
 				Subject: subject,
 				Code:    250,
@@ -264,7 +314,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 	defer cancel()
 	if _, err := s.srv.svc.Record(ctx, event, data); err != nil {
 		s.srv.log.Error("SMTP event record failed", zap.Error(err))
-		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 5, 1}, Message: "temporary failure"}
+		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 1}, Message: "temporary failure"}
 	}
 	return nil
 }

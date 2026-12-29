@@ -215,14 +215,44 @@ func TestParseMessage(t *testing.T) {
 	})
 
 	t.Run("subject over header cap", func(t *testing.T) {
-		subject := strings.Repeat("?a?q?x", (16<<10)/len("?a?q?x")+1)[:16<<10]
+		word := "=?UTF-8?Q?a?="
+		subject := strings.Repeat(word, (16<<10)/len(word)+1)
 		raw := []byte("Subject: " + subject + "\r\n\r\nbody\r\n")
 		got, err := parseMessage(raw, 64<<10)
 		if err != nil {
 			t.Fatalf("parseMessage = %v", err)
 		}
-		if got.Subject != subject {
-			t.Fatal("an over-cap Subject was decoded")
+		want := truncateRunes(subject, maxSubjectBytes)
+		if got.Subject != want || !strings.HasPrefix(got.Subject, word) {
+			t.Fatalf("Subject = %q, want the raw over-cap value cut at the subject cap %q", got.Subject, want)
+		}
+	})
+
+	t.Run("header caps", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("Date: " + strings.Repeat("d", 2000) + "\r\n")
+		b.WriteString("Message-ID: <" + strings.Repeat("m", 2000) + ">\r\n")
+		b.WriteString("Subject: " + strings.Repeat("s", 2000) + "\r\n")
+		for i := 0; i < 60; i++ {
+			fmt.Fprintf(&b, "To: user%d@example.com\r\n", i)
+			fmt.Fprintf(&b, "Cc: cc%d@example.com\r\n", i)
+		}
+		b.WriteString("\r\nbody\r\n")
+		got, err := parseMessage([]byte(b.String()), 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if len(got.To) != maxAddressEntries || len(got.Cc) != maxAddressEntries {
+			t.Fatalf("To = %d, Cc = %d, want %d each", len(got.To), len(got.Cc), maxAddressEntries)
+		}
+		if len(got.Date) >= 1100 || !strings.HasSuffix(got.Date, truncatedMarker) {
+			t.Fatalf("Date len = %d, tail = %q", len(got.Date), got.Date[len(got.Date)-len(truncatedMarker):])
+		}
+		if len(got.MessageID) >= 1100 || !strings.HasSuffix(got.MessageID, truncatedMarker) {
+			t.Fatalf("MessageID len = %d", len(got.MessageID))
+		}
+		if len(got.Subject) >= 320 || !strings.HasSuffix(got.Subject, truncatedMarker) {
+			t.Fatalf("Subject len = %d", len(got.Subject))
 		}
 	})
 
@@ -293,4 +323,24 @@ func TestParseMessage(t *testing.T) {
 			t.Fatalf("Parts = %+v, want one part of size 102400", got.Parts)
 		}
 	})
+}
+
+func TestTruncateRunes(t *testing.T) {
+	if got := truncateRunes("hello", 5); got != "hello" {
+		t.Fatalf("exact fit = %q", got)
+	}
+	if got := truncateRunes("hello", 10); got != "hello" {
+		t.Fatalf("within limit = %q", got)
+	}
+	got := truncateRunes("a\xc3\xa9b", 2)
+	if got != "a"+truncatedMarker {
+		t.Fatalf("boundary = %q", got)
+	}
+	got = truncateRunes("a\xc3\xa9b", 3)
+	if got != "a\xc3\xa9"+truncatedMarker {
+		t.Fatalf("rune fit = %q", got)
+	}
+	if !strings.HasSuffix(got, truncatedMarker) {
+		t.Fatalf("missing marker in %q", got)
+	}
 }

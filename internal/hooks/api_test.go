@@ -76,12 +76,19 @@ func TestAPIStatus(t *testing.T) {
 	if st.Usage.Events != 0 || st.Usage.Dropped != 0 {
 		t.Fatalf("usage = %+v", st.Usage)
 	}
+	if st.Limits.SMTPSessions != 64 {
+		t.Fatalf("limits = %+v, want smtp_sessions 64", st.Limits)
+	}
 	var raw struct {
-		Usage map[string]any `json:"usage"`
+		Usage  map[string]any `json:"usage"`
+		Limits map[string]any `json:"limits"`
 	}
 	decode(t, w, &raw)
 	if v, ok := raw.Usage["dropped"]; !ok || v != float64(0) {
 		t.Fatalf("usage dropped = %v, present = %v, want 0", v, ok)
+	}
+	if v, ok := raw.Limits["smtp_sessions"]; !ok || v != float64(64) {
+		t.Fatalf("limits smtp_sessions = %v, present = %v, want 64", v, ok)
 	}
 }
 
@@ -477,6 +484,83 @@ func TestEventDetailParsesSMTP(t *testing.T) {
 	decode(t, call(t, mux, http.MethodGet, fmt.Sprintf("/api/hooks/events/%d", deep.ID), ""), &deepGot)
 	if deepGot.Parsed == nil || deepGot.Parsed.Subject != "deep" || !strings.Contains(deepGot.ParseError, "depth limit") {
 		t.Fatalf("deep detail = %+v", deepGot)
+	}
+}
+
+func TestSMTPEventDetailCapped(t *testing.T) {
+	svc := testService(t)
+	if _, err := svc.CreateLease("demo"); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	svc.Register(mux)
+	addr := startSMTPServer(t, svc, nil)
+	var b strings.Builder
+	b.WriteString(foldedHeader("Date", 'd', 1<<20))
+	for i := 0; i < 20000; i++ {
+		fmt.Fprintf(&b, "To: user%d@example.com\r\n", i)
+	}
+	b.WriteString(foldedHeader("Subject", 's', 1<<20))
+	b.WriteString("\r\nbody\r\n")
+	rcptErrors, dataErr := sendMail(t, addr, "mail.target.example", "sender@example.org",
+		[]string{"qa@demo.hooks.example.com"}, []byte(b.String()))
+	if len(rcptErrors) != 0 || dataErr != nil {
+		t.Fatalf("send = %v, %v", rcptErrors, dataErr)
+	}
+	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1", len(events))
+	}
+	stored, _, err := svc.Store().GetEvent(events[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) >= 64<<10 {
+		t.Fatalf("stored event = %d bytes, want under 64 KiB", len(encoded))
+	}
+
+	w := call(t, mux, http.MethodGet, fmt.Sprintf("/api/hooks/events/%d", events[0].ID), "")
+	if w.Code != 200 {
+		t.Fatalf("detail = %d %s", w.Code, w.Body.String())
+	}
+	if len(w.Body.Bytes()) >= 64<<10 {
+		t.Fatalf("detail answer = %d bytes, want under 64 KiB", len(w.Body.Bytes()))
+	}
+	var detail EventDetail
+	decode(t, w, &detail)
+	if detail.SMTP == nil || len(detail.SMTP.Subject) >= 320 {
+		t.Fatalf("summary = %+v", detail.SMTP)
+	}
+	if detail.Parsed == nil || detail.ParseError != "" {
+		t.Fatalf("parsed = %+v, parse_error = %q", detail.Parsed, detail.ParseError)
+	}
+	if len(detail.Parsed.Date) >= 1100 {
+		t.Fatalf("date = %d bytes", len(detail.Parsed.Date))
+	}
+	if len(detail.Parsed.To) != 50 {
+		t.Fatalf("to entries = %d, want 50", len(detail.Parsed.To))
+	}
+	if len(detail.Parsed.Subject) >= 320 {
+		t.Fatalf("parsed subject = %d bytes", len(detail.Parsed.Subject))
+	}
+
+	malformed := []byte("Subject: broken\r\n" + strings.Repeat("x", 1<<20) + "\r\n\r\nbody\r\n")
+	broken, err := svc.Record(context.Background(), Event{Lease: "demo", Proto: ProtoSMTP, SMTP: &SMTPEvent{}}, malformed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = call(t, mux, http.MethodGet, fmt.Sprintf("/api/hooks/events/%d", broken.ID), "")
+	var got struct {
+		Parsed     *ParsedMessage `json:"parsed"`
+		ParseError string         `json:"parse_error"`
+	}
+	decode(t, w, &got)
+	if got.ParseError == "" || len(got.ParseError) >= 320 || !strings.HasSuffix(got.ParseError, truncatedMarker) {
+		t.Fatalf("parse_error len = %d, value = %q", len(got.ParseError), got.ParseError)
 	}
 }
 

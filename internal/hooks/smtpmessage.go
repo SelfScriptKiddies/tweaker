@@ -11,11 +11,15 @@ import (
 	"net/mail"
 	"net/textproto"
 	"strings"
+	"unicode/utf8"
 )
 
 const mimeDepthLimit = 10
 const mimePartsLimit = 50
 const maxHeaderBytes = 8 << 10
+const maxSubjectBytes = 300
+const maxAddressEntries = 50
+const truncatedMarker = " [truncated]"
 
 var (
 	errMIMEDepthLimit = errors.New("mime depth limit exceeded")
@@ -53,12 +57,12 @@ func parseMessage(raw []byte, maxText int64) (*ParsedMessage, error) {
 	dec := &mime.WordDecoder{CharsetReader: messageCharsetReader}
 	header := textproto.MIMEHeader(msg.Header)
 	parsed := &ParsedMessage{
-		Subject:   decodeHeader(dec, header.Get("Subject")),
+		Subject:   truncateRunes(decodeHeader(dec, header.Get("Subject")), maxSubjectBytes),
 		From:      decodeHeader(dec, header.Get("From")),
-		To:        decodeHeaders(dec, header.Values("To")),
-		Cc:        decodeHeaders(dec, header.Values("Cc")),
-		Date:      header.Get("Date"),
-		MessageID: header.Get("Message-ID"),
+		To:        decodeHeaders(dec, header.Values("To"), maxAddressEntries),
+		Cc:        decodeHeaders(dec, header.Values("Cc"), maxAddressEntries),
+		Date:      truncateRunes(header.Get("Date"), 1024),
+		MessageID: truncateRunes(header.Get("Message-ID"), 1024),
 		Parts:     []MessagePart{},
 	}
 	if maxText < 0 {
@@ -162,12 +166,29 @@ func sanitizeHeaderValue(value string) string {
 	}, value)
 }
 
-func decodeHeaders(dec *mime.WordDecoder, values []string) []string {
+func decodeHeaders(dec *mime.WordDecoder, values []string, max int) []string {
+	if len(values) > max {
+		values = values[:max]
+	}
 	out := make([]string, 0, len(values))
 	for _, value := range values {
 		out = append(out, decodeHeader(dec, value))
 	}
 	return out
+}
+
+func truncateRunes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	if max < 0 {
+		max = 0
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + truncatedMarker
 }
 
 func (w *bodyWalker) walk(header textproto.MIMEHeader, body io.Reader, depth int, fromPart bool) error {

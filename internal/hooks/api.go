@@ -28,6 +28,7 @@ type Limits struct {
 	MaxBodyBytes    int64 `json:"max_body_bytes"`
 	MaxMessageBytes int64 `json:"max_message_bytes"`
 	MaxStoreBytes   int64 `json:"max_store_bytes"`
+	SMTPSessions    int   `json:"smtp_sessions"`
 }
 
 type Usage struct {
@@ -111,6 +112,7 @@ func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 			MaxBodyBytes:    cfg.MaxBodyBytes,
 			MaxMessageBytes: cfg.MaxMessageBytes,
 			MaxStoreBytes:   cfg.MaxStoreBytes,
+			SMTPSessions:    cfg.SMTPSessions,
 		},
 		Usage: Usage{Dropped: s.Dropped()},
 	}
@@ -356,7 +358,7 @@ func (s *Service) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 			detail.Parsed = parsed
 		}
 		if err != nil {
-			detail.ParseError = err.Error()
+			detail.ParseError = truncateRunes(err.Error(), 300)
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
