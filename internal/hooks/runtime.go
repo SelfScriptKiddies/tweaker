@@ -84,10 +84,13 @@ func NewRuntime(cfg config.HooksConfig, fileRoot string, log *zap.Logger, svc *S
 }
 
 func (rt *Runtime) Start() {
+	dnsStarted := false
 	if rt.dns != nil {
 		if err := rt.dns.Start(); err != nil {
 			rt.log.Error("DNS listener failed", zap.String("addr", rt.cfg.DNSAddr), zap.Error(err))
 			rt.Svc.SetProto("dns", ProtoState{Enabled: true, Addr: rt.cfg.DNSAddr, Status: "failed", Error: err.Error()})
+		} else {
+			dnsStarted = true
 		}
 	}
 	rt.Svc.SetProto("http", ProtoState{Enabled: true, Addr: rt.plain.Addr().String(), Status: "up"})
@@ -97,6 +100,9 @@ func (rt *Runtime) Start() {
 	fields := []zap.Field{zap.String("http", rt.plain.Addr().String())}
 	if rt.secure != nil {
 		fields = append(fields, zap.String("https", rt.secure.Addr().String()))
+	}
+	if dnsStarted {
+		fields = append(fields, zap.String("dns", rt.cfg.DNSAddr))
 	}
 	rt.log.Info("Hooks runtime started", fields...)
 	rt.serve("http", rt.plain, rt.plainStop)

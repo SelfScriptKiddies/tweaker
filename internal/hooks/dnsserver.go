@@ -67,7 +67,7 @@ func (s *DNSServer) Start() error {
 }
 
 func (s *DNSServer) StartOn(pc net.PacketConn, ln net.Listener) error {
-	udp := &dns.Server{PacketConn: pc, Handler: dnsAdapter{s, "udp"}}
+	udp := &dns.Server{PacketConn: pc, Handler: dnsAdapter{s, "udp"}, UDPSize: 1232}
 	tcp := &dns.Server{Listener: ln, Handler: dnsAdapter{s, "tcp"}}
 	udpStarted := make(chan struct{})
 	tcpStarted := make(chan struct{})
@@ -145,6 +145,14 @@ func (s *DNSServer) ServeDNS(w dns.ResponseWriter, r *dns.Msg, network string) {
 	}
 
 	opt := r.IsEdns0()
+	if opt != nil && opt.Version() != 0 {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		m.Rcode = dns.RcodeBadVers
+		m.SetEdns0(1232, false)
+		w.WriteMsg(m)
+		return
+	}
 	size := uint16(dns.MinMsgSize)
 	if opt != nil {
 		size = opt.UDPSize()
@@ -159,7 +167,7 @@ func (s *DNSServer) ServeDNS(w dns.ResponseWriter, r *dns.Msg, network string) {
 	reply := s.model.Answer(name, q.Qtype)
 	msg := new(dns.Msg)
 	msg.SetReply(r)
-	msg.Authoritative = true
+	msg.Authoritative = reply.RCode != dns.RcodeRefused && reply.RCode != dns.RcodeServerFailure
 	msg.Rcode = reply.RCode
 	msg.Answer = reply.Answers
 	msg.Ns = reply.Authority

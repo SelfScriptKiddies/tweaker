@@ -95,12 +95,12 @@ func (m *ZoneModel) answerInfra(name string, qtype uint16) ZoneReply {
 		if len(m.cfg.PublicIP) > 0 {
 			return ZoneReply{RCode: dns.RcodeSuccess, Answers: []dns.RR{m.aRecord(name, m.cfg.PublicIP, 30)}}
 		}
-		return ZoneReply{RCode: dns.RcodeSuccess}
+		return ZoneReply{RCode: dns.RcodeSuccess, Authority: []dns.RR{m.SOA()}}
 	case dns.TypeAAAA:
 		if len(m.cfg.PublicIPv6) > 0 {
 			return ZoneReply{RCode: dns.RcodeSuccess, Answers: []dns.RR{m.aaaaRecord(name, m.cfg.PublicIPv6, 30)}}
 		}
-		return ZoneReply{RCode: dns.RcodeSuccess}
+		return ZoneReply{RCode: dns.RcodeSuccess, Authority: []dns.RR{m.SOA()}}
 	case dns.TypeSOA:
 		if name == m.origin {
 			return ZoneReply{RCode: dns.RcodeSuccess, Answers: []dns.RR{m.SOA()}}

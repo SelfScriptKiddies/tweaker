@@ -82,7 +82,7 @@ func TestZoneModelAnswers(t *testing.T) {
 		ttl         uint32
 	}{
 		{"apex A", "hooks.example.com.", dns.TypeA, dns.RcodeSuccess, []string{"203.0.113.10"}, false, "", 30},
-		{"apex AAAA unset", "hooks.example.com.", dns.TypeAAAA, dns.RcodeSuccess, nil, false, "", 0},
+		{"apex AAAA unset", "hooks.example.com.", dns.TypeAAAA, dns.RcodeSuccess, nil, true, "", 0},
 		{"apex SOA", "hooks.example.com.", dns.TypeSOA, dns.RcodeSuccess, []string{"ns1.hooks.example.com. hostmaster.hooks.example.com. 1700000000 3600 600 86400 30"}, false, "", 30},
 		{"apex NS", "hooks.example.com.", dns.TypeNS, dns.RcodeSuccess, []string{"ns1.hooks.example.com.", "ns2.hooks.example.com."}, false, "", 30},
 		{"apex TXT", "hooks.example.com.", dns.TypeTXT, dns.RcodeSuccess, nil, true, "", 0},

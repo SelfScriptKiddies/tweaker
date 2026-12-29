@@ -126,7 +126,7 @@ func (w *Writer) SubmitAsync(e Event, body []byte) bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.closed {
-		w.reportDrop("queue full", nil)
+		w.reportDrop("writer stopped", nil)
 		w.dropped.Add(1)
 		return false
 	}

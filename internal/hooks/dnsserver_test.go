@@ -173,6 +173,19 @@ func TestDNSServerAnswers(t *testing.T) {
 			t.Fatalf("%d events logged for a NOTIFY", after-before)
 		}
 	})
+
+	t.Run("other class", func(t *testing.T) {
+		before := len(mustList(t, svc.Store(), EventQuery{}))
+		m := new(dns.Msg)
+		m.SetQuestion("version.bind.", dns.TypeTXT)
+		m.Question[0].Qclass = dns.ClassCHAOS
+		if in := exchange(t, addr, "udp", m); in.Rcode != dns.RcodeFormatError {
+			t.Fatalf("chaos = %d", in.Rcode)
+		}
+		if after := len(mustList(t, svc.Store(), EventQuery{})); after != before {
+			t.Fatalf("%d events logged for a CHAOS query", after-before)
+		}
+	})
 }
 
 func TestDNSServerTruncation(t *testing.T) {

@@ -36,8 +36,8 @@ func testHooksConfig(dbPath string) config.HooksConfig {
 		TLSKey:          "/etc/tweaker/key.pem",
 		HTTPAddr:        ":80",
 		HTTPSAddr:       ":443",
-		DNSAddr:         ":53",
-		SMTPAddr:        ":25",
+		DNSAddr:         "",
+		SMTPAddr:        "",
 		DBPath:          dbPath,
 		RetentionHours:  168,
 		MaxBodyBytes:    1 << 20,
@@ -234,7 +234,7 @@ func TestServicePurgesOldEvents(t *testing.T) {
 func TestServiceSeedsProtocols(t *testing.T) {
 	svc := testService(t)
 	p := svc.Protocols()
-	if len(p) != 4 || !p["http"].Enabled || !p["https"].Enabled || p["dns"].Status != "down" || p["smtp"].Addr != ":25" {
+	if len(p) != 4 || !p["http"].Enabled || !p["https"].Enabled || p["dns"].Status != "down" || p["dns"].Addr != "" || p["smtp"].Addr != "" {
 		t.Fatalf("protocols = %+v", p)
 	}
 	svc.SetProto("dns", ProtoState{Enabled: true, Addr: ":53", Status: "failed", Error: "boom"})
