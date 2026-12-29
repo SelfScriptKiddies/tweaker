@@ -30,13 +30,13 @@ type Runtime struct {
 	shutdownOnce sync.Once
 }
 
-func NewRuntime(cfg config.HooksConfig, log *zap.Logger, svc *Service, management http.Handler) (*Runtime, error) {
+func NewRuntime(cfg config.HooksConfig, fileRoot string, log *zap.Logger, svc *Service, management http.Handler) (*Runtime, error) {
 	if log == nil {
 		log = zap.NewNop()
 	}
 	rt := &Runtime{
 		Svc:       svc,
-		Capture:   NewCapture(svc, cfg.MaxBodyBytes, 512),
+		Capture:   NewCapture(svc, cfg.MaxBodyBytes, 512, fileRoot),
 		log:       log,
 		cfg:       cfg,
 		plainStop: make(chan struct{}),

@@ -41,7 +41,7 @@ func TestCaptureResponds(t *testing.T) {
 		{Path: "/a%20b", Response: Response{Status: 200, Body: "escaped"}},
 	}
 	l = captureLease(t, svc, l)
-	c := NewCapture(svc, 1<<20, 512)
+	c := NewCapture(svc, 1<<20, 512, "")
 
 	cases := []struct {
 		name, method, target string
@@ -82,7 +82,7 @@ func TestCaptureResponds(t *testing.T) {
 func TestCaptureRecordsHeadersAndBody(t *testing.T) {
 	svc := testService(t)
 	l, _ := svc.CreateLease("demo")
-	c := NewCapture(svc, 1<<20, 512)
+	c := NewCapture(svc, 1<<20, 512, "")
 
 	r := captureRequest("PUT", "/put", strings.NewReader("payload"), l)
 	r.Header.Set("X-B", "2")
@@ -107,7 +107,7 @@ func TestCaptureRecordsHeadersAndBody(t *testing.T) {
 }
 
 func TestCaptureWithoutLease(t *testing.T) {
-	c := NewCapture(testService(t), 1<<20, 512)
+	c := NewCapture(testService(t), 1<<20, 512, "")
 	w := httptest.NewRecorder()
 	c.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	if w.Code != 404 {
@@ -120,7 +120,7 @@ func TestCaptureHeadAndBodyless(t *testing.T) {
 	l, _ := svc.CreateLease("demo")
 	l.Default = Response{Status: 200, Body: "hello"}
 	l = captureLease(t, svc, l)
-	c := NewCapture(svc, 1<<20, 512)
+	c := NewCapture(svc, 1<<20, 512, "")
 
 	w := httptest.NewRecorder()
 	c.ServeHTTP(w, captureRequest(http.MethodHead, "/", nil, l))
@@ -143,7 +143,7 @@ func TestCaptureCORS(t *testing.T) {
 	l.CORS = true
 	l.Default = Response{Status: 200, Body: "ok"}
 	l = captureLease(t, svc, l)
-	c := NewCapture(svc, 1<<20, 512)
+	c := NewCapture(svc, 1<<20, 512, "")
 
 	r := captureRequest(http.MethodOptions, "/", nil, l)
 	r.Header.Set("Origin", "https://frontend.example.com")
@@ -202,7 +202,7 @@ func TestCaptureCORS(t *testing.T) {
 		t.Fatalf("Vary = %v, want exactly one line", got)
 	}
 
-	small := NewCapture(svc, 4, 512)
+	small := NewCapture(svc, 4, 512, "")
 	w = httptest.NewRecorder()
 	small.ServeHTTP(w, captureRequest(http.MethodPost, "/", strings.NewReader("abcdef"), l))
 	if w.Code != http.StatusRequestEntityTooLarge || w.Header().Get("Access-Control-Allow-Origin") != "*" {
@@ -225,7 +225,7 @@ func TestCaptureCORS(t *testing.T) {
 func TestCaptureBodyLimit(t *testing.T) {
 	svc := testService(t)
 	l, _ := svc.CreateLease("demo")
-	c := NewCapture(svc, 16, 512)
+	c := NewCapture(svc, 16, 512, "")
 
 	w := httptest.NewRecorder()
 	c.ServeHTTP(w, captureRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("a", 16)), l))
@@ -253,7 +253,7 @@ func TestCaptureConcurrencyLimit(t *testing.T) {
 	l, _ := svc.CreateLease("demo")
 	l.Default = Response{Status: 200, DelayMS: 400}
 	l = captureLease(t, svc, l)
-	c := NewCapture(svc, 1<<20, 1)
+	c := NewCapture(svc, 1<<20, 1, "")
 
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
@@ -278,7 +278,7 @@ func TestCaptureDelayEndsOnDisconnect(t *testing.T) {
 	l, _ := svc.CreateLease("demo")
 	l.Default = Response{Status: 200, DelayMS: 5000}
 	l = captureLease(t, svc, l)
-	c := NewCapture(svc, 1<<20, 512)
+	c := NewCapture(svc, 1<<20, 512, "")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	r := captureRequest(http.MethodGet, "/", nil, l).WithContext(contextWithLease(ctx, l))
@@ -299,7 +299,7 @@ func TestCaptureDelayEndsOnDisconnect(t *testing.T) {
 func TestCaptureFireAndForgetClientKeepsEvent(t *testing.T) {
 	svc := testService(t)
 	l, _ := svc.CreateLease("demo")
-	c := NewCapture(svc, 1<<20, 512)
+	c := NewCapture(svc, 1<<20, 512, "")
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -350,7 +350,7 @@ func TestCaptureFireAndForgetClientKeepsEvent(t *testing.T) {
 func TestCaptureQueryPairsInArrivalOrder(t *testing.T) {
 	svc := testService(t)
 	l, _ := svc.CreateLease("demo")
-	c := NewCapture(svc, 1<<20, 512)
+	c := NewCapture(svc, 1<<20, 512, "")
 
 	w := httptest.NewRecorder()
 	c.ServeHTTP(w, captureRequest(http.MethodGet, "/p?b=1&a=%zz&c=3&x=1;y=2&d=4&d=5&e=%61&f=&g", nil, l))
@@ -373,7 +373,7 @@ func TestCaptureStoreFailure(t *testing.T) {
 	os.WriteFile(blocker, []byte("x"), 0o600)
 	svc := NewService(testHooksConfig(filepath.Join(blocker, "hooks.db")), zap.NewNop())
 	defer svc.Shutdown(context.Background())
-	c := NewCapture(svc, 1<<20, 512)
+	c := NewCapture(svc, 1<<20, 512, "")
 
 	w := httptest.NewRecorder()
 	c.ServeHTTP(w, captureRequest(http.MethodGet, "/", nil, Lease{Label: "demo"}))
@@ -391,7 +391,7 @@ func TestCaptureRecordsResponseSnapshot(t *testing.T) {
 		{Path: "/big", Response: Response{Status: 200, Body: strings.Repeat("x", 5000)}},
 	}
 	l = captureLease(t, svc, l)
-	c := NewCapture(svc, 1<<20, 512)
+	c := NewCapture(svc, 1<<20, 512, "")
 
 	w := httptest.NewRecorder()
 	r := captureRequest("GET", "/anything", nil, l)
@@ -407,7 +407,7 @@ func TestCaptureRecordsResponseSnapshot(t *testing.T) {
 	if w.Code != 204 || w.Body.String() != "" {
 		t.Fatalf("preflight = %d %q", w.Code, w.Body.String())
 	}
-	NewCapture(svc, 4, 512).ServeHTTP(httptest.NewRecorder(), captureRequest("POST", "/big", strings.NewReader("12345"), l))
+	NewCapture(svc, 4, 512, "").ServeHTTP(httptest.NewRecorder(), captureRequest("POST", "/big", strings.NewReader("12345"), l))
 
 	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
 	if len(events) != 5 {
@@ -438,6 +438,110 @@ func TestCaptureRecordsResponseSnapshot(t *testing.T) {
 	}
 	if truncated.Status != 413 || truncated.Response.Status != 413 || truncated.Response.Body != "request body too large\n" || pairValue(truncated.Response.Headers, "X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("truncated snapshot = %+v", truncated.Response)
+	}
+}
+
+func TestCaptureServesFile(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "hello.txt"), []byte("hello file\n"), 0o644)
+	os.Mkdir(filepath.Join(root, "tools"), 0o755)
+	os.WriteFile(filepath.Join(root, "tools", "run.sh"), []byte("#!/bin/sh\n"), 0o644)
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	os.WriteFile(outside, []byte("secret"), 0o644)
+	os.Symlink(outside, filepath.Join(root, "link.txt"))
+	big := make([]byte, 4<<20)
+	big[0], big[len(big)-1] = 'B', 'G'
+	os.WriteFile(filepath.Join(root, "big.bin"), big, 0o644)
+
+	svc := testService(t)
+	l, _ := svc.CreateLease("demo")
+	l.Routes = []Route{
+		{Path: "/h", Response: Response{Status: 200, File: "hello.txt", Headers: []Header{{Name: "X-Extra", Value: "1"}}}},
+		{Path: "/ct", Response: Response{Status: 200, File: "hello.txt", Headers: []Header{{Name: "Content-Type", Value: "application/json"}}}},
+		{Path: "/sh", Response: Response{Status: 200, File: "tools/run.sh"}},
+		{Path: "/gone", Response: Response{Status: 200, File: "missing.txt"}},
+		{Path: "/dir", Response: Response{Status: 200, File: "tools"}},
+		{Path: "/esc", Response: Response{Status: 200, File: "link.txt"}},
+		{Path: "/big", Response: Response{Status: 200, File: "big.bin"}},
+	}
+	l = captureLease(t, svc, l)
+	c := NewCapture(svc, 1<<20, 512, root)
+
+	cases := []struct {
+		name, method, target, rangeHdr string
+		status                         int
+		body, ctype, extra             string
+	}{
+		{"file", "GET", "/h", "", 200, "hello file\n", "text/plain; charset=utf-8", "1"},
+		{"head", "HEAD", "/h", "", 200, "", "text/plain; charset=utf-8", "1"},
+		{"range", "GET", "/h", "bytes=0-4", 206, "hello", "text/plain; charset=utf-8", "1"},
+		{"configured type wins", "GET", "/ct", "", 200, "hello file\n", "application/json", ""},
+		{"nested path", "GET", "/sh", "", 200, "#!/bin/sh\n", "", ""},
+		{"missing", "GET", "/gone", "", 404, "file not found\n", "text/plain; charset=utf-8", ""},
+		{"directory", "GET", "/dir", "", 404, "file not found\n", "text/plain; charset=utf-8", ""},
+		{"symlink out", "GET", "/esc", "", 404, "file not found\n", "text/plain; charset=utf-8", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := captureRequest(tc.method, tc.target, nil, l)
+			if tc.rangeHdr != "" {
+				r.Header.Set("Range", tc.rangeHdr)
+			}
+			c.ServeHTTP(w, r)
+			if w.Code != tc.status || w.Body.String() != tc.body || w.Header().Get("X-Extra") != tc.extra {
+				t.Fatalf("response = %d %q extra %q", w.Code, w.Body.String(), w.Header().Get("X-Extra"))
+			}
+			if tc.ctype != "" && w.Header().Get("Content-Type") != tc.ctype {
+				t.Fatalf("content type = %q, want %q", w.Header().Get("Content-Type"), tc.ctype)
+			}
+		})
+	}
+
+	w := httptest.NewRecorder()
+	r := captureRequest("GET", "/h", nil, l)
+	c.ServeHTTP(w, r)
+	if w.Header().Get("Content-Length") != "11" || w.Header().Get("Accept-Ranges") != "bytes" || w.Header().Get("Last-Modified") == "" {
+		t.Fatalf("file headers = %v", w.Header())
+	}
+
+	w = httptest.NewRecorder()
+	r = captureRequest("GET", "/big", nil, l)
+	r.Header.Set("Range", fmt.Sprintf("bytes=%d-", len(big)-10))
+	c.ServeHTTP(w, r)
+	if w.Code != 206 || len(w.Body.String()) != 10 || !strings.HasSuffix(w.Body.String(), "G") {
+		t.Fatalf("big range = %d %d bytes", w.Code, len(w.Body.String()))
+	}
+
+	events := mustList(t, svc.Store(), EventQuery{Lease: "demo"})
+	// newest first: the big range request, the /h headers request, then the cases in reverse order
+	if events[0].HTTP.Response == nil || events[0].HTTP.Response.File != "big.bin" || events[0].HTTP.Response.Size != len(big) || events[0].HTTP.Response.Body != "" {
+		t.Fatalf("big snapshot = %+v", events[0].HTTP.Response)
+	}
+	if events[1].HTTP.Response == nil || events[1].HTTP.Response.File != "hello.txt" || events[1].HTTP.Response.Size != 11 || pairValue(events[1].HTTP.Response.Headers, "X-Extra") != "1" || pairValue(events[1].HTTP.Response.Headers, "Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("file snapshot = %+v", events[1].HTTP.Response)
+	}
+	// newest first: events[0] the big range request, events[1] the /h headers request,
+	// then the cases in reverse order: esc, dir, gone, sh, ct, range, head, file
+	for i, path := range map[int]string{2: "link.txt", 3: "tools", 4: "missing.txt"} {
+		if events[i].HTTP.Response == nil || events[i].HTTP.Response.Status != 404 || events[i].HTTP.Response.File != path || events[i].HTTP.Status != 404 {
+			t.Fatalf("events[%d] = %+v", i, events[i].HTTP)
+		}
+	}
+	if events[5].HTTP.Response.File != "tools/run.sh" || events[6].HTTP.Response.File != "hello.txt" || pairValue(events[6].HTTP.Response.Headers, "Content-Type") != "application/json" {
+		t.Fatalf("nested and configured-type snapshots = %+v, %+v", events[5].HTTP.Response, events[6].HTTP.Response)
+	}
+}
+
+func TestCaptureFileWithoutRoot(t *testing.T) {
+	svc := testService(t)
+	l, _ := svc.CreateLease("demo")
+	l.Default = Response{Status: 200, File: "hello.txt"}
+	l = captureLease(t, svc, l)
+	w := httptest.NewRecorder()
+	NewCapture(svc, 1<<20, 512, "").ServeHTTP(w, captureRequest("GET", "/", nil, l))
+	if w.Code != 404 || w.Body.String() != "file not found\n" {
+		t.Fatalf("without root = %d %q", w.Code, w.Body.String())
 	}
 }
 

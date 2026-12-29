@@ -5,8 +5,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -19,9 +22,10 @@ type Capture struct {
 	maxBody int64
 	slots   chan struct{}
 	log     *zap.Logger
+	files   *os.Root
 }
 
-func NewCapture(svc *Service, maxBody int64, concurrency int) *Capture {
+func NewCapture(svc *Service, maxBody int64, concurrency int, fileRoot string) *Capture {
 	if maxBody < 0 {
 		maxBody = 0
 	}
@@ -29,11 +33,21 @@ func NewCapture(svc *Service, maxBody int64, concurrency int) *Capture {
 	if concurrency > 0 {
 		slots = make(chan struct{}, concurrency)
 	}
+	var files *os.Root
+	if fileRoot != "" {
+		root, err := os.OpenRoot(fileRoot)
+		if err != nil {
+			svc.log.Warn("hooks file root unavailable", zap.String("path", fileRoot), zap.Error(err))
+		} else {
+			files = root
+		}
+	}
 	return &Capture{
 		svc:     svc,
 		maxBody: maxBody,
 		slots:   slots,
 		log:     svc.log,
+		files:   files,
 	}
 }
 
@@ -80,7 +94,7 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, route := selectResponse(l, r.URL.EscapedPath())
-	plan := planResponse(r, resp, l.CORS, truncated)
+	plan := c.planResponse(r, resp, l.CORS, truncated)
 
 	e := Event{
 		Lease: l.Label,
@@ -107,11 +121,13 @@ func (c *Capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
 	defer cancel()
 	if _, err := c.svc.Record(ctx, e, body); err != nil {
+		plan.close()
 		c.log.Error("hooks capture record failed", zap.Error(err))
 		writeError(w, http.StatusServiceUnavailable, "service unavailable", l.CORS)
 		return
 	}
 	plan.write(r.Context(), w, r)
+	plan.close()
 }
 
 func selectResponse(l Lease, escapedPath string) (Response, string) {
@@ -199,9 +215,38 @@ type plannedResponse struct {
 	size          int
 	bodyTruncated bool
 	delay         time.Duration
+	file          string
+	src           *os.File
+	modTime       time.Time
 }
 
-func planResponse(r *http.Request, resp Response, cors bool, truncated bool) *plannedResponse {
+func (p *plannedResponse) close() {
+	if p.src != nil {
+		p.src.Close()
+	}
+}
+
+func (c *Capture) openResponseFile(name string) (*os.File, os.FileInfo, error) {
+	if c.files == nil {
+		return nil, nil, os.ErrNotExist
+	}
+	f, err := c.files.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	if info.IsDir() {
+		f.Close()
+		return nil, nil, os.ErrNotExist
+	}
+	return f, info, nil
+}
+
+func (c *Capture) planResponse(r *http.Request, resp Response, cors bool, truncated bool) *plannedResponse {
 	if isPreflight(r, cors) {
 		h := make(http.Header)
 		h.Set("Access-Control-Allow-Origin", "*")
@@ -236,6 +281,9 @@ func planResponse(r *http.Request, resp Response, cors bool, truncated bool) *pl
 	for _, hd := range resp.Headers {
 		h.Set(hd.Name, hd.Value)
 	}
+	if resp.File != "" {
+		return c.planFileResponse(resp, h, cors)
+	}
 	if h.Get("Content-Type") == "" {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 	}
@@ -261,6 +309,51 @@ func planResponse(r *http.Request, resp Response, cors bool, truncated bool) *pl
 	return p
 }
 
+func (c *Capture) planFileResponse(resp Response, h http.Header, cors bool) *plannedResponse {
+	if h.Get("Content-Type") == "" {
+		ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(resp.File)))
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		h.Set("Content-Type", ct)
+	}
+	if cors {
+		if h.Get("Access-Control-Allow-Origin") == "" {
+			h.Set("Access-Control-Allow-Origin", "*")
+		}
+		addVaryOrigin(h)
+	}
+	p := &plannedResponse{
+		status: http.StatusOK,
+		header: h,
+		file:   resp.File,
+		delay:  time.Duration(resp.DelayMS) * time.Millisecond,
+	}
+	src, info, err := c.openResponseFile(resp.File)
+	if err != nil {
+		const msg = "file not found\n"
+		eh := make(http.Header)
+		eh.Set("Content-Type", "text/plain; charset=utf-8")
+		eh.Set("X-Content-Type-Options", "nosniff")
+		if cors {
+			eh.Set("Access-Control-Allow-Origin", "*")
+			addVaryOrigin(eh)
+		}
+		return &plannedResponse{
+			status:   http.StatusNotFound,
+			header:   eh,
+			body:     msg,
+			fullBody: msg,
+			size:     len(msg),
+			file:     resp.File,
+		}
+	}
+	p.src = src
+	p.modTime = info.ModTime()
+	p.size = int(info.Size())
+	return p
+}
+
 func (p *plannedResponse) write(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	if p.delay > 0 {
 		timer := time.NewTimer(p.delay)
@@ -274,6 +367,10 @@ func (p *plannedResponse) write(ctx context.Context, w http.ResponseWriter, r *h
 	h := w.Header()
 	for name, values := range p.header {
 		h[name] = append([]string(nil), values...)
+	}
+	if p.src != nil {
+		http.ServeContent(w, r, filepath.Base(p.file), p.modTime, p.src)
+		return
 	}
 	w.WriteHeader(p.status)
 	if r.Method == http.MethodHead || bodyless(p.status) {
@@ -289,6 +386,7 @@ func (p *plannedResponse) snapshot() *HTTPResponse {
 		Size:      p.size,
 		Body:      p.body,
 		Truncated: p.bodyTruncated,
+		File:      p.file,
 	}
 }
 

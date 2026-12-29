@@ -158,7 +158,7 @@ func main() {
 
 	shellPort := zap.Int("shell_port", cfg.Shells.ListenPort)
 	if svc != nil {
-		r, err := hooks.NewRuntime(cfg.Hooks, log, svc, mgmt)
+		r, err := hooks.NewRuntime(cfg.Hooks, cfg.Files.Directory, log, svc, mgmt)
 		if err != nil {
 			log.Fatal("Hooks error", zap.Error(err))
 		}

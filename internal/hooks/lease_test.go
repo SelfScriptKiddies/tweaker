@@ -19,6 +19,56 @@ func errorFields(err error) []string {
 	return out
 }
 
+func hasField(errs ValidationErrors, field string) bool {
+	for _, fe := range errs {
+		if fe.Field == field {
+			return true
+		}
+	}
+	return false
+}
+
+func TestValidateResponseFile(t *testing.T) {
+	cases := []struct {
+		name string
+		file string
+		ok   bool
+	}{
+		{"plain", "payload.exe", true},
+		{"nested", "tools/linpeas.sh", true},
+		{"dot in name", "app.min.js", true},
+		{"leading parent", "../etc/passwd", false},
+		{"parent inside", "a/../b", false},
+		{"absolute", "/etc/passwd", false},
+		{"double slash", "a//b", false},
+		{"trailing slash", "dir/", false},
+		{"dot", "./a", false},
+		{"backslash", `a\b`, false},
+		{"control character", "a\nb", false},
+		{"too long", strings.Repeat("a", 513), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Lease{Label: "demo", Default: Response{Status: 200, File: tc.file}}
+			errs, _ := l.Validate().(ValidationErrors)
+			if tc.ok && len(errs) != 0 {
+				t.Fatalf("want valid, got %+v", errs)
+			}
+			if !tc.ok && !hasField(errs, "default.file") {
+				t.Fatalf("want a default.file error, got %+v", errs)
+			}
+		})
+	}
+}
+
+func TestValidateResponseFileRules(t *testing.T) {
+	l := Lease{Label: "demo", Default: Response{Status: 201, Body: "x", File: "a.txt"}}
+	errs, _ := l.Validate().(ValidationErrors)
+	if !hasField(errs, "default.status") || !hasField(errs, "default.body") {
+		t.Fatalf("want status and body errors, got %+v", errs)
+	}
+}
+
 func TestValidateLabel(t *testing.T) {
 	long := strings.Repeat("a", 63)
 	cases := []struct {

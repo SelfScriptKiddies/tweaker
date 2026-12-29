@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -20,6 +21,7 @@ type Response struct {
 	DelayMS int      `json:"delay_ms"`
 	Headers []Header `json:"headers"`
 	Body    string   `json:"body"`
+	File    string   `json:"file,omitempty"`
 }
 
 type Route struct {
@@ -176,12 +178,38 @@ func validateResponse(prefix string, r Response) ValidationErrors {
 		}
 	}
 	bodyField := prefix + ".body"
-	if len(r.Body) > maxBodyBytes {
+	if r.File != "" {
+		if !validFilePath(r.File) {
+			add(prefix+".file", "file path must be a relative path without . or .. segments")
+		}
+		if r.Status != 200 {
+			add(prefix+".status", "status must be 200 for a file response")
+		}
+		if r.Body != "" {
+			add(bodyField, "body must be empty for a file response")
+		}
+	} else if len(r.Body) > maxBodyBytes {
 		add(bodyField, "body must be at most 256 KiB")
 	} else if r.Body != "" && isJSONContentType(contentType) && !json.Valid([]byte(r.Body)) {
 		add(bodyField, "body must be valid JSON")
 	}
 	return errs
+}
+
+func validFilePath(p string) bool {
+	if len(p) < 1 || len(p) > 512 {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if c < 0x20 || c == 0x7f || c == '\\' {
+			return false
+		}
+	}
+	if filepath.Clean(p) != p {
+		return false
+	}
+	return !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "..")
 }
 
 func isJSONContentType(value string) bool {

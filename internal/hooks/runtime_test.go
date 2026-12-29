@@ -34,7 +34,7 @@ func TestRuntimeRoutesByHost(t *testing.T) {
 	cfg.TLSCert, cfg.TLSKey = "", ""
 	cfg.HTTPAddr, cfg.HTTPSAddr = freePort(t), ""
 	svc := NewService(cfg, zap.NewNop())
-	rt, err := NewRuntime(cfg, zap.NewNop(), svc,
+	rt, err := NewRuntime(cfg, t.TempDir(), zap.NewNop(), svc,
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("mgmt")) }))
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestRuntimeTLS(t *testing.T) {
 	cfg.HTTPAddr, cfg.HTTPSAddr = freePort(t), freePort(t)
 	_, httpsPort, _ := net.SplitHostPort(cfg.HTTPSAddr)
 	svc := NewService(cfg, zap.NewNop())
-	rt, err := NewRuntime(cfg, zap.NewNop(), svc,
+	rt, err := NewRuntime(cfg, t.TempDir(), zap.NewNop(), svc,
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("mgmt")) }))
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +203,7 @@ func TestRuntimeBindErrorClosesListeners(t *testing.T) {
 	cfg.HTTPAddr = taken
 	svc := NewService(cfg, zap.NewNop())
 	defer svc.Shutdown(context.Background())
-	if _, err := NewRuntime(cfg, zap.NewNop(), svc, http.NotFoundHandler()); err == nil {
+	if _, err := NewRuntime(cfg, t.TempDir(), zap.NewNop(), svc, http.NotFoundHandler()); err == nil {
 		t.Fatal("a taken http address was accepted")
 	}
 }
@@ -213,7 +213,7 @@ func TestRuntimeShutdownDrainsQueuedEvents(t *testing.T) {
 	cfg.TLSCert, cfg.TLSKey = "", ""
 	cfg.HTTPAddr, cfg.HTTPSAddr = freePort(t), ""
 	svc := NewService(cfg, zap.NewNop())
-	rt, err := NewRuntime(cfg, zap.NewNop(), svc, http.NotFoundHandler())
+	rt, err := NewRuntime(cfg, t.TempDir(), zap.NewNop(), svc, http.NotFoundHandler())
 	if err != nil {
 		t.Fatal(err)
 	}
