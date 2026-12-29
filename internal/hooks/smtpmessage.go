@@ -15,7 +15,7 @@ import (
 
 const mimeDepthLimit = 10
 const mimePartsLimit = 50
-const maxPartBytes = 64 << 10
+const maxHeaderBytes = 8 << 10
 
 var (
 	errMIMEDepthLimit = errors.New("mime depth limit exceeded")
@@ -65,7 +65,7 @@ func parseMessage(raw []byte, maxText int64) (*ParsedMessage, error) {
 		maxText = 0
 	}
 	walker := bodyWalker{parsed: parsed, maxText: maxText}
-	// multipart.Part.Read applies the transfer encoding; mail.Message.Body does not.
+	// multipart.Part.Read already decodes quoted-printable; base64 is wrapped in leafReader.
 	if err := walker.walk(header, msg.Body, 0, false); err != nil {
 		return parsed, err
 	}
@@ -84,48 +84,82 @@ func decodeHeader(dec *mime.WordDecoder, value string) string {
 	if value == "" {
 		return ""
 	}
-	if !headerCharsetsSupported(value) {
+	if len(value) > maxHeaderBytes {
 		return value
 	}
-	decoded, err := dec.DecodeHeader(value)
-	if err != nil {
-		return value
+	var out strings.Builder
+	out.Grow(len(value))
+	rest := value
+	for {
+		start := strings.Index(rest, "=?")
+		if start < 0 {
+			out.WriteString(rest)
+			break
+		}
+		out.WriteString(rest[:start])
+		rest = rest[start:]
+		charset, end := scanEncodedWord(rest)
+		if end < 0 {
+			out.WriteString(rest)
+			break
+		}
+		if end == 0 {
+			out.WriteString("=?")
+			rest = rest[2:]
+			continue
+		}
+		word := rest[:end]
+		switch strings.ToLower(charset) {
+		case "utf-8", "us-ascii":
+			decoded, err := dec.Decode(word)
+			if err != nil {
+				out.WriteString(word)
+			} else {
+				out.WriteString(decoded)
+			}
+		default:
+			out.WriteString(word)
+		}
+		rest = rest[end:]
 	}
-	return decoded
+	return sanitizeHeaderValue(out.String())
 }
 
-// mime.WordDecoder decodes ISO-8859-1 without consulting CharsetReader, so
-// reject unsupported charsets before calling it.
-func headerCharsetsSupported(value string) bool {
-	for i := 0; ; {
-		start := strings.Index(value[i:], "=?")
-		if start < 0 {
-			return true
-		}
-		start += i
-		rest := value[start+2:]
-		q := strings.IndexByte(rest, '?')
-		if q < 0 {
-			return true
-		}
-		charset := rest[:q]
-		tail := rest[q+1:]
-		if len(tail) >= 2 && tail[1] == '?' {
-			encoding := tail[0]
-			if encoding == 'B' || encoding == 'b' || encoding == 'Q' || encoding == 'q' {
-				if end := strings.Index(tail[2:], "?="); end >= 0 {
-					switch strings.ToLower(charset) {
-					case "utf-8", "us-ascii":
-					default:
-						return false
-					}
-					i = start + 2 + q + 1 + 2 + end + 2
-					continue
-				}
-			}
-		}
-		i = start + 2
+func scanEncodedWord(s string) (string, int) {
+	q := strings.IndexByte(s[2:], '?')
+	if q < 0 {
+		return "", -1
 	}
+	if q == 0 {
+		return "", 0
+	}
+	charset := s[2 : 2+q]
+	encIdx := 2 + q + 1
+	if encIdx+1 >= len(s) || s[encIdx+1] != '?' {
+		return "", 0
+	}
+	switch s[encIdx] {
+	case 'B', 'b', 'Q', 'q':
+	default:
+		return "", 0
+	}
+	rel := strings.Index(s[encIdx+2:], "?=")
+	if rel < 0 {
+		return "", -1
+	}
+	return charset, encIdx + 2 + rel + 2
+}
+
+func sanitizeHeaderValue(value string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\r', '\n':
+			return ' '
+		case 0:
+			return -1
+		}
+		return r
+	}, value)
 }
 
 func decodeHeaders(dec *mime.WordDecoder, values []string) []string {
@@ -136,7 +170,7 @@ func decodeHeaders(dec *mime.WordDecoder, values []string) []string {
 	return out
 }
 
-func (w *bodyWalker) walk(header textproto.MIMEHeader, body io.Reader, depth int, bodyDecoded bool) error {
+func (w *bodyWalker) walk(header textproto.MIMEHeader, body io.Reader, depth int, fromPart bool) error {
 	mediaType, params := parseContentType(header.Get("Content-Type"))
 	if strings.HasPrefix(mediaType, "multipart/") {
 		if depth >= mimeDepthLimit {
@@ -159,28 +193,48 @@ func (w *bodyWalker) walk(header textproto.MIMEHeader, body io.Reader, depth int
 	if len(w.parsed.Parts) >= mimePartsLimit {
 		return errMIMEPartsLimit
 	}
-	if !bodyDecoded {
-		body = transferDecoded(header.Get("Content-Transfer-Encoding"), body)
-	}
-	data, err := io.ReadAll(io.LimitReader(body, maxPartBytes))
-	if err != nil {
-		return err
-	}
+	reader := leafReader(header.Get("Content-Transfer-Encoding"), body, fromPart)
 	filename := partFilename(header, params)
+	capture := !w.haveText && mediaType == "text/plain" && filename == ""
+	var keepMax int64
+	if capture {
+		keepMax = w.maxText
+	}
+	data, size := drainPart(reader, keepMax)
 	w.parsed.Parts = append(w.parsed.Parts, MessagePart{
 		Type:     mediaType,
 		Filename: filename,
-		Size:     int64(len(data)),
+		Size:     size,
 	})
-	if !w.haveText && mediaType == "text/plain" && filename == "" {
+	if capture {
 		w.haveText = true
-		text := data
-		if int64(len(text)) > w.maxText {
-			text = text[:w.maxText]
-		}
-		w.parsed.Text = string(text)
+		w.parsed.Text = string(data)
 	}
 	return nil
+}
+
+func drainPart(r io.Reader, keepMax int64) ([]byte, int64) {
+	var kept []byte
+	var size int64
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			size += int64(n)
+			if keepMax > 0 {
+				take := int64(n)
+				if take > keepMax {
+					take = keepMax
+				}
+				kept = append(kept, buf[:take]...)
+				keepMax -= take
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return kept, size
 }
 
 func parseContentType(value string) (string, map[string]string) {
@@ -209,12 +263,14 @@ func partFilename(header textproto.MIMEHeader, params map[string]string) string 
 	return params["name"]
 }
 
-func transferDecoded(encoding string, body io.Reader) io.Reader {
+func leafReader(encoding string, body io.Reader, fromPart bool) io.Reader {
 	switch strings.ToLower(strings.TrimSpace(encoding)) {
 	case "base64":
 		return base64.NewDecoder(base64.StdEncoding, body)
 	case "quoted-printable":
-		return quotedprintable.NewReader(body)
+		if !fromPart {
+			return quotedprintable.NewReader(body)
+		}
 	}
 	return body
 }

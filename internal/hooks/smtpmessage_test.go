@@ -186,4 +186,111 @@ func TestParseMessage(t *testing.T) {
 			t.Fatalf("Text = %q", got.Text)
 		}
 	})
+
+	t.Run("nested base64 text", func(t *testing.T) {
+		text := "nested base64 text"
+		body := base64.StdEncoding.EncodeToString([]byte(text))
+		raw := []byte(strings.Join([]string{
+			"MIME-Version: 1.0",
+			`Content-Type: multipart/alternative; boundary="alt"`,
+			"",
+			"--alt",
+			"Content-Type: text/plain; charset=utf-8",
+			"Content-Transfer-Encoding: base64",
+			"",
+			body,
+			"--alt--",
+			"",
+		}, "\r\n"))
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if got.Text != text {
+			t.Fatalf("Text = %q, want %q", got.Text, text)
+		}
+		if len(got.Parts) != 1 || got.Parts[0].Size != int64(len(text)) {
+			t.Fatalf("Parts = %+v, want one part of size %d", got.Parts, len(text))
+		}
+	})
+
+	t.Run("subject over header cap", func(t *testing.T) {
+		subject := strings.Repeat("?a?q?x", (16<<10)/len("?a?q?x")+1)[:16<<10]
+		raw := []byte("Subject: " + subject + "\r\n\r\nbody\r\n")
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if got.Subject != subject {
+			t.Fatal("an over-cap Subject was decoded")
+		}
+	})
+
+	t.Run("mixed encoded word charsets", func(t *testing.T) {
+		raw := []byte("Subject: =?UTF-8?Q?ok?= =?ISO-8859-1?Q?caf=E9?= =?UTF-8?Q?fine?=\r\n\r\nbody\r\n")
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		want := "ok =?ISO-8859-1?Q?caf=E9?= fine"
+		if got.Subject != want {
+			t.Fatalf("Subject = %q, want %q", got.Subject, want)
+		}
+	})
+
+	t.Run("unsupported charset inside word", func(t *testing.T) {
+		raw := []byte("Subject: =?UTF-8?Q?x=?ISO-8859-1?Q?caf=E9?=\r\n\r\nbody\r\n")
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		want := "=?UTF-8?Q?x=?ISO-8859-1?Q?caf=E9?="
+		if got.Subject != want {
+			t.Fatalf("Subject = %q, want %q", got.Subject, want)
+		}
+	})
+
+	t.Run("corrupt root base64 keeps decoded bytes", func(t *testing.T) {
+		raw := []byte("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\naGVs!\r\n")
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if len(got.Parts) != 1 || got.Parts[0].Size != 3 {
+			t.Fatalf("Parts = %+v, want one part of size 3", got.Parts)
+		}
+		if got.Text != "hel" {
+			t.Fatalf("Text = %q, want %q", got.Text, "hel")
+		}
+	})
+
+	t.Run("empty multipart boundary", func(t *testing.T) {
+		raw := []byte("Content-Type: multipart/mixed; boundary=\"\"\r\n\r\n--\r\n")
+		if _, err := parseMessage(raw, 64<<10); err == nil {
+			t.Fatal("parseMessage accepted an empty multipart boundary")
+		}
+	})
+
+	t.Run("sanitized decoded header", func(t *testing.T) {
+		encoded := base64.StdEncoding.EncodeToString([]byte("a\rb\nc\x00d"))
+		raw := []byte("Subject: =?UTF-8?B?" + encoded + "?=\r\n\r\nbody\r\n")
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if got.Subject != "a b cd" {
+			t.Fatalf("Subject = %q, want %q", got.Subject, "a b cd")
+		}
+	})
+
+	t.Run("large part size", func(t *testing.T) {
+		raw := []byte("Content-Type: application/octet-stream\r\n\r\n" + strings.Repeat("x", 102400))
+		got, err := parseMessage(raw, 64<<10)
+		if err != nil {
+			t.Fatalf("parseMessage = %v", err)
+		}
+		if len(got.Parts) != 1 || got.Parts[0].Size != 102400 {
+			t.Fatalf("Parts = %+v, want one part of size 102400", got.Parts)
+		}
+	})
 }
