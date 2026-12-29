@@ -939,32 +939,44 @@ body.hooks-all .inbox-table .lease-col {
   color: #888;
   white-space: nowrap;
 }
-.detail-tabs {
-  display: flex;
-  gap: 4px;
-  margin: 12px 0 8px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid #eee;
-}
-.detail-tab {
-  background: #f0f0f0;
-  border: 1px dashed #000;
-  border-radius: 6px;
-  padding: 3px 10px;
-  font-family: inherit;
-  font-size: 11px;
-  color: #000;
-  cursor: pointer;
-}
-.detail-tab.active {
-  background: #000;
-  color: #fff;
-  border-color: #000;
-}
 .detail-section {
   padding: 0 0 12px;
   margin: 0 0 12px;
   border-bottom: 1px dashed #ccc;
+}
+.detail-info {
+  margin: 0 0 8px;
+}
+.detail-info summary {
+  display: inline-block;
+  background-color: #e7e7e7;
+  border-style: dashed;
+  border-color: #000;
+  border-radius: 6px;
+  padding: 4px 16px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  color: #000;
+}
+.detail-info summary:focus-visible {
+  outline: 2px solid #000;
+  outline-offset: 2px;
+}
+.raw-view {
+  border: 1px solid #eee;
+  border-radius: 6px;
+  padding: 8px;
+  margin: 0 0 4px;
+  overflow-x: auto;
+}
+.raw-head {
+  margin: 0;
+}
+.info-caption {
+  font-size: 11px;
+  color: #888;
+  margin-top: 8px;
 }
 .detail-section.last {
   padding-bottom: 0;

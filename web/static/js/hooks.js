@@ -774,60 +774,184 @@ function buildBodyView(body) {
   return wrapper;
 }
 
-function renderDetailTabs(defs) {
-  const tabs = document.createElement("div");
-  tabs.className = "detail-tabs";
-  const content = document.createElement("div");
-  const buttons = [];
-  const show = (index) => {
-    buttons.forEach((btn, i) => {
-      const active = i === index;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-pressed", active ? "true" : "false");
-    });
-    content.textContent = "";
-    content.appendChild(defs[index].build());
-  };
-  defs.forEach((def, index) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "detail-tab";
-    btn.textContent = def.label;
-    btn.addEventListener("click", () => show(index));
-    buttons.push(btn);
-    tabs.appendChild(btn);
-  });
-  if (defs.length) show(0);
-  return { tabs, content };
+const RESPONSE_STATUS_TEXT = {
+  200: "OK",
+  201: "Created",
+  202: "Accepted",
+  204: "No Content",
+  206: "Partial Content",
+  301: "Moved Permanently",
+  302: "Found",
+  304: "Not Modified",
+  307: "Temporary Redirect",
+  308: "Permanent Redirect",
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  405: "Method Not Allowed",
+  408: "Request Timeout",
+  409: "Conflict",
+  410: "Gone",
+  413: "Content Too Large",
+  415: "Unsupported Media Type",
+  418: "I'm a teapot",
+  422: "Unprocessable Content",
+  429: "Too Many Requests",
+  500: "Internal Server Error",
+  501: "Not Implemented",
+  502: "Bad Gateway",
+  503: "Service Unavailable",
+  504: "Gateway Timeout",
+};
+
+function requestHeadLines(http) {
+  const text = (v) => (v === undefined || v === null ? "" : String(v));
+  const lines = [text(http.method) + " " + text(http.target) + " " + text(http.http_version)];
+  for (const h of http.headers || []) {
+    lines.push(text(h && h.name) + ": " + text(h && h.value));
+  }
+  return lines;
 }
 
-function buildResponseBodyView(resp) {
-  const wrapper = document.createElement("div");
-  wrapper.className = "event-body";
-  if (resp.file && !resp.body) {
+function responseHeadLines(http, resp) {
+  const text = (v) => (v === undefined || v === null ? "" : String(v));
+  const reason = RESPONSE_STATUS_TEXT[resp.status];
+  const statusLine =
+    text(http.http_version) + " " + text(resp.status) + (reason ? " " + reason : "");
+  const lines = [statusLine];
+  for (const h of resp.headers || []) {
+    lines.push(text(h && h.name) + ": " + text(h && h.value));
+  }
+  return lines;
+}
+
+function buildRawView(headLines, bodyEl) {
+  const view = document.createElement("div");
+  view.className = "raw-view";
+  const head = document.createElement("pre");
+  head.className = "raw-head";
+  head.textContent = headLines.join("\n") + "\n\n";
+  view.appendChild(head);
+  view.appendChild(bodyEl);
+  return view;
+}
+
+function buildResponseRawBody(resp) {
+  const bodyText = resp.body == null ? "" : String(resp.body);
+  if (resp.file && !bodyText) {
     const notice = document.createElement("div");
     notice.className = "hooks-empty";
-    notice.textContent = "File response. The file is not stored with the event.";
-    wrapper.appendChild(notice);
-    return wrapper;
+    notice.textContent =
+      "File response: " +
+      resp.file +
+      ", " +
+      formatSize(resp.size) +
+      ". The file is not stored with the event.";
+    return notice;
   }
   if (resp.truncated) {
+    const fragment = document.createDocumentFragment();
+    const pre = document.createElement("pre");
+    pre.textContent = bodyText;
+    fragment.appendChild(pre);
     const notice = document.createElement("div");
     notice.className = "hooks-empty";
     notice.textContent = "Showing the first 4096 bytes of " + formatSize(resp.size);
-    wrapper.appendChild(notice);
+    fragment.appendChild(notice);
+    return fragment;
   }
-  if (resp.truncated || resp.body) {
+  if (bodyText) {
     const pre = document.createElement("pre");
-    pre.textContent = resp.body == null ? "" : String(resp.body);
-    wrapper.appendChild(pre);
-    return wrapper;
+    pre.textContent = bodyText;
+    return pre;
   }
   const notice = document.createElement("div");
   notice.className = "hooks-empty";
   notice.textContent = "Empty body.";
-  wrapper.appendChild(notice);
-  return wrapper;
+  return notice;
+}
+
+function buildInfoSection(title, rows, query) {
+  const details = document.createElement("details");
+  details.className = "detail-info";
+  const summary = document.createElement("summary");
+  summary.textContent = title;
+  details.appendChild(summary);
+  details.appendChild(renderPairs(rows));
+  if (Array.isArray(query) && query.length) {
+    const caption = document.createElement("div");
+    caption.className = "info-caption";
+    caption.textContent = "Query";
+    details.appendChild(caption);
+    details.appendChild(renderPairs(query));
+  }
+  return details;
+}
+
+function renderHTTPDetail(detail) {
+  const http = detail.http || {};
+  const fragment = document.createDocumentFragment();
+
+  const requestRows = [
+    { name: "Method", value: http.method },
+    { name: "Target", value: http.target },
+    { name: "Source", value: peerSource(detail.peer) },
+    { name: "HTTP version", value: http.http_version },
+    { name: "TLS", value: http.tls },
+    { name: "Content type", value: http.content_type },
+    { name: "Body size", value: formatSize(http.size) },
+    { name: "Body truncated", value: http.truncated ? "yes" : "no" },
+  ];
+  const requestSection = document.createElement("div");
+  requestSection.className = "detail-section";
+  const requestTitle = document.createElement("div");
+  requestTitle.className = "detail-title";
+  requestTitle.textContent = "Request";
+  requestSection.appendChild(requestTitle);
+  requestSection.appendChild(buildInfoSection("Request info", requestRows, http.query));
+  requestSection.appendChild(buildRawView(requestHeadLines(http), buildBodyView(detail.body)));
+  fragment.appendChild(requestSection);
+
+  const resp = http.response;
+  const responseRows = [
+    { name: "Status", value: http.status },
+    { name: "Route", value: http.route },
+  ];
+  if (resp) {
+    let responseContentType = "";
+    for (const h of resp.headers || []) {
+      if (h && String(h.name || "").toLowerCase() === "content-type") {
+        responseContentType = h.value;
+        break;
+      }
+    }
+    responseRows.push(
+      { name: "Size", value: formatSize(resp.size) },
+      { name: "Content type", value: responseContentType }
+    );
+    if (resp.file) responseRows.push({ name: "File", value: resp.file });
+    if (resp.truncated) responseRows.push({ name: "Body truncated", value: "yes" });
+  }
+  const responseSection = document.createElement("div");
+  responseSection.className = "detail-section last";
+  const responseTitle = document.createElement("div");
+  responseTitle.className = "detail-title";
+  responseTitle.textContent = "Response";
+  responseSection.appendChild(responseTitle);
+  responseSection.appendChild(buildInfoSection("Response info", responseRows, null));
+  if (resp) {
+    responseSection.appendChild(
+      buildRawView(responseHeadLines(http, resp), buildResponseRawBody(resp))
+    );
+  } else {
+    const notice = document.createElement("div");
+    notice.className = "hooks-empty";
+    notice.textContent = "The response was not recorded for this event.";
+    responseSection.appendChild(notice);
+  }
+  fragment.appendChild(responseSection);
+  return fragment;
 }
 
 function renderEventDetail(detail) {
@@ -837,74 +961,7 @@ function renderEventDetail(detail) {
   const proto = detail.proto;
 
   if (proto === "http") {
-    const http = detail.http || {};
-    const requestRows = [
-      { name: "Method", value: http.method },
-      { name: "Target", value: http.target },
-      { name: "Source", value: peerSource(detail.peer) },
-      { name: "HTTP version", value: http.http_version },
-      { name: "TLS", value: http.tls },
-      { name: "Content type", value: http.content_type },
-      { name: "Body size", value: formatSize(http.size) },
-      { name: "Body truncated", value: http.truncated ? "yes" : "no" },
-    ];
-    const requestSection = document.createElement("div");
-    requestSection.className = "detail-section";
-    const requestTitle = document.createElement("div");
-    requestTitle.className = "detail-title";
-    requestTitle.textContent = "Request";
-    requestSection.appendChild(requestTitle);
-    requestSection.appendChild(renderPairs(requestRows));
-    const requestTabs = renderDetailTabs([
-      { label: "Headers", build: () => renderPairs(http.headers || []) },
-      { label: "Query", build: () => renderPairs(http.query || []) },
-      { label: "Body", build: () => buildBodyView(detail.body) },
-    ]);
-    requestSection.appendChild(requestTabs.tabs);
-    requestSection.appendChild(requestTabs.content);
-    el.appendChild(requestSection);
-
-    const resp = http.response;
-    const responseRows = [
-      { name: "Status", value: http.status },
-      { name: "Route", value: http.route },
-    ];
-    if (resp) {
-      let responseContentType = "";
-      for (const h of resp.headers || []) {
-        if (h && String(h.name || "").toLowerCase() === "content-type") {
-          responseContentType = h.value;
-          break;
-        }
-      }
-      responseRows.push(
-        { name: "Size", value: formatSize(resp.size) },
-        { name: "Content type", value: responseContentType }
-      );
-      if (resp.file) responseRows.push({ name: "File", value: resp.file });
-      if (resp.truncated) responseRows.push({ name: "Body truncated", value: "yes" });
-    }
-    const responseSection = document.createElement("div");
-    responseSection.className = "detail-section last";
-    const responseTitle = document.createElement("div");
-    responseTitle.className = "detail-title";
-    responseTitle.textContent = "Response";
-    responseSection.appendChild(responseTitle);
-    responseSection.appendChild(renderPairs(responseRows));
-    if (resp) {
-      const responseTabs = renderDetailTabs([
-        { label: "Headers", build: () => renderPairs(resp.headers || []) },
-        { label: "Body", build: () => buildResponseBodyView(resp) },
-      ]);
-      responseSection.appendChild(responseTabs.tabs);
-      responseSection.appendChild(responseTabs.content);
-    } else {
-      const notice = document.createElement("div");
-      notice.className = "hooks-empty";
-      notice.textContent = "The response was not recorded for this event.";
-      responseSection.appendChild(notice);
-    }
-    el.appendChild(responseSection);
+    el.appendChild(renderHTTPDetail(detail));
   } else {
     const data = detail[proto] || {};
     let rows;
