@@ -231,6 +231,30 @@ func TestRuntimeStartsDNS(t *testing.T) {
 	}
 }
 
+func TestRuntimeStartsSMTP(t *testing.T) {
+	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
+	cfg.TLSCert, cfg.TLSKey = "", ""
+	cfg.HTTPAddr, cfg.HTTPSAddr = freePort(t), ""
+	cfg.SMTPAddr = freePort(t)
+	cfg.SMTPSessions = 64
+	svc := NewService(cfg, zap.NewNop())
+	t.Cleanup(func() { svc.Shutdown(context.Background()) })
+	rt, err := NewRuntime(cfg, t.TempDir(), zap.NewNop(), svc, http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Start()
+	if st := svc.Proto("smtp"); st.Status != "up" || !st.Enabled || st.Addr != cfg.SMTPAddr {
+		t.Fatalf("smtp proto = %+v", st)
+	}
+	if err := rt.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if st := svc.Proto("smtp"); st.Status != "down" {
+		t.Fatalf("smtp proto after shutdown = %+v", st)
+	}
+}
+
 func TestRuntimeBindErrorClosesListeners(t *testing.T) {
 	cfg := testHooksConfig(filepath.Join(t.TempDir(), "hooks.db"))
 	taken := freePort(t)

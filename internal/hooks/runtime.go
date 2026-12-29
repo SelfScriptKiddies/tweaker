@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ type Runtime struct {
 	plain      *webserver.Server
 	secure     *webserver.Server
 	dns        *DNSServer
+	smtp       *SMTPServer
 	reloader   *CertReloader
 	plainStop  chan struct{}
 	secureStop chan struct{}
@@ -80,6 +82,13 @@ func NewRuntime(cfg config.HooksConfig, fileRoot string, log *zap.Logger, svc *S
 		}
 		rt.Router.SetTLSUp(true)
 	}
+	if cfg.SMTPAddr != "" {
+		var tlsConfig *tls.Config
+		if rt.reloader != nil {
+			tlsConfig = rt.reloader.TLSConfig()
+		}
+		rt.smtp = NewSMTPServer(cfg, svc, log, tlsConfig)
+	}
 	return rt, nil
 }
 
@@ -93,6 +102,15 @@ func (rt *Runtime) Start() {
 			dnsStarted = true
 		}
 	}
+	smtpStarted := false
+	if rt.smtp != nil {
+		if err := rt.smtp.Start(); err != nil {
+			rt.log.Error("SMTP listener failed", zap.String("addr", rt.cfg.SMTPAddr), zap.Error(err))
+			rt.Svc.SetProto("smtp", ProtoState{Enabled: true, Addr: rt.cfg.SMTPAddr, Status: "failed", Error: err.Error()})
+		} else {
+			smtpStarted = true
+		}
+	}
 	rt.Svc.SetProto("http", ProtoState{Enabled: true, Addr: rt.plain.Addr().String(), Status: "up"})
 	if rt.secure != nil {
 		rt.Svc.SetProto("https", ProtoState{Enabled: true, Addr: rt.secure.Addr().String(), Status: "up"})
@@ -103,6 +121,9 @@ func (rt *Runtime) Start() {
 	}
 	if dnsStarted {
 		fields = append(fields, zap.String("dns", rt.cfg.DNSAddr))
+	}
+	if smtpStarted {
+		fields = append(fields, zap.String("smtp", rt.cfg.SMTPAddr))
 	}
 	rt.log.Info("Hooks runtime started", fields...)
 	rt.serve("http", rt.plain, rt.plainStop)
@@ -146,6 +167,13 @@ func (rt *Runtime) ReloadCert() error {
 
 func (rt *Runtime) Shutdown() error {
 	rt.shutdownOnce.Do(func() {
+		if rt.smtp != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if err := rt.smtp.Shutdown(ctx); err != nil {
+				rt.log.Error("SMTP server shutdown failed", zap.Error(err))
+			}
+			cancel()
+		}
 		if rt.dns != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			if err := rt.dns.Shutdown(ctx); err != nil {
