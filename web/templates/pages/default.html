@@ -3,9 +3,10 @@
 {{ define "content" }}
 <div id="app-content">
     <div class="tabs">
-      <div id="tab-files" class="tab active">File Share</div>
-      <div id="tab-shells" class="tab">Reverse Shells</div>
-      <div id="tab-settings" class="tab tab-icon" title="Settings">&#9881;</div>
+      <button type="button" id="tab-files" class="tab active" aria-pressed="true">File Share</button>
+      <button type="button" id="tab-shells" class="tab" aria-pressed="false">Reverse Shells</button>
+      <button type="button" id="tab-hooks" class="tab" aria-pressed="false">Webhooks</button>
+      <button type="button" id="tab-settings" class="tab tab-icon" title="Settings" aria-label="Settings" aria-pressed="false">&#9881;</button>
     </div>
     <div id="file-share" class="content">
       <div class="toolbar">
@@ -88,11 +89,53 @@
         <div id="terminal-container"></div>
       </div>
     </div>
+    <div id="hooks" class="content hidden">
+      <div id="hooks-disabled" class="shell-info hidden">Webhooks are disabled. Set hooks.domain in the config to turn them on.</div>
+      <div id="hooks-app" class="hidden">
+        <div class="hooks-topbar">
+          <div id="lease-bar" class="lease-bar"></div>
+          <div id="hooks-status" class="hooks-status"></div>
+        </div>
+        <div id="lease-header" class="lease-header"></div>
+        <div class="hooks-tabs">
+          <button class="hooks-tab active" data-tab="inbox" aria-pressed="true">Inbox</button>
+          <button class="hooks-tab" data-tab="response" aria-pressed="false">Response</button>
+          <button class="hooks-tab" data-tab="dns" aria-pressed="false">DNS</button>
+          <button class="hooks-tab" data-tab="zone" aria-pressed="false">Zone</button>
+          <span class="hooks-tab-spacer"></span>
+          <select id="proto-filter" class="hooks-select" aria-label="Protocol filter">
+            <option value="all">All protocols</option>
+            <option value="http">HTTP</option>
+            <option value="dns">DNS</option>
+            <option value="smtp">SMTP</option>
+          </select>
+          <button id="inbox-pause" class="file-share-button" type="button">Pause</button>
+          <button id="inbox-clear" class="file-share-button" type="button">Clear</button>
+        </div>
+        <div id="hooks-inbox" class="hooks-panel">
+          <div class="inbox-layout">
+            <div class="inbox-list-wrap">
+              <table class="inbox-table">
+                <thead><tr><th scope="col">Time UTC</th><th scope="col">Proto</th><th scope="col">Source</th><th scope="col">Target</th><th scope="col">Result</th><th scope="col" class="lease-col">Lease</th></tr></thead>
+                <tbody id="inbox-body"></tbody>
+              </table>
+              <div id="inbox-notice" class="hooks-notice hidden">Some older events were removed.</div>
+              <div id="inbox-empty" class="hooks-empty">No requests yet.</div>
+              <button id="inbox-older" class="file-share-button hidden" type="button">Load older</button>
+            </div>
+            <div id="event-detail" class="event-detail" tabindex="-1"><div class="hooks-empty">Select an event.</div></div>
+          </div>
+        </div>
+        <div id="hooks-response" class="hooks-panel hidden"></div>
+        <div id="hooks-dns" class="hooks-panel hidden"></div>
+        <div id="hooks-zone" class="hooks-panel hidden"></div>
+      </div>
+    </div>
     <div id="settings-panel" class="content hidden">
       <div class="settings-section">
         <label class="settings-label" for="setting-host">Host / IP for commands</label>
-        <input id="setting-host" class="settings-input" type="text" placeholder="e.g. 10.10.14.5:8080">
-        <div class="settings-hint">Used in wget, curl, certutil, /dev/tcp commands.<br>Include port if non-standard. Leave empty to use current address.</div>
+        <input id="setting-host" class="settings-input" type="text" placeholder="e.g. 10.10.14.5:8080 or https://10.10.14.5:8443">
+        <div class="settings-hint">Used in wget, curl, certutil and /dev/tcp commands and in the download links.<br>Include the port if non-standard. A scheme (http:// or https://) sets the scheme of the download links; without one the scheme of this page is used. Leave empty to use current address.</div>
       </div>
       <div class="settings-section">
         <label class="settings-label" for="setting-shell-port">Shell listener port</label>
@@ -115,6 +158,7 @@
     <ul>
       <li data-action="view">View</li>
       <li data-action="download">Download</li>
+      <li data-action="copy-url">Copy URL</li>
       <li data-action="rename">Rename</li>
       <li data-action="delete">Delete</li>
       <li class="ctx-separator"></li>
@@ -136,5 +180,9 @@
 <script>window.TWEAKER={shellPort:{{.ShellPort}}};</script>
 <script src="/static/vendor/xterm/xterm.min.js"></script>
 <script src="/static/vendor/xterm/xterm-addon-fit.min.js"></script>
-<script src="/static/js/script.js"></script>
+<script src="/static/js/core.js"></script>
+<script src="/static/js/files.js"></script>
+<script src="/static/js/shells.js"></script>
+<script src="/static/js/settings.js"></script>
+<script src="/static/js/hooks.js"></script>
 {{ end }}

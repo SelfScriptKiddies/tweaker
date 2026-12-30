@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,9 +44,31 @@ func NewShellManager(logger *zap.Logger) *ShellManager {
 		sessions: make(map[int]*ShellSession),
 		logger:   logger,
 		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
+			CheckOrigin: sameOrigin,
 		},
 	}
+}
+
+func sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Host == "" || u.Path != "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if u.Scheme != scheme {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 func (sm *ShellManager) StartListener(port int) error {
@@ -82,6 +106,24 @@ func (sm *ShellManager) StartListener(port int) error {
 	}()
 
 	return nil
+}
+
+func (sm *ShellManager) Close() {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.listener != nil {
+		sm.listener.Close()
+		sm.listener = nil
+	}
+	for id, session := range sm.sessions {
+		session.conn.Close()
+		session.wsMu.Lock()
+		if session.wsConn != nil {
+			session.wsConn.Close()
+		}
+		session.wsMu.Unlock()
+		delete(sm.sessions, id)
+	}
 }
 
 func (sm *ShellManager) addSession(conn net.Conn) {

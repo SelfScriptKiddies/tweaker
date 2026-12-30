@@ -1,16 +1,22 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
 
 	"github.com/SelfScriptKiddies/tweaker/internal/config"
 	"github.com/SelfScriptKiddies/tweaker/internal/handler"
+	"github.com/SelfScriptKiddies/tweaker/internal/hooks"
 	"github.com/SelfScriptKiddies/tweaker/internal/middleware"
 	tmpl "github.com/SelfScriptKiddies/tweaker/internal/template"
+	"github.com/SelfScriptKiddies/tweaker/internal/webserver"
 	"github.com/SelfScriptKiddies/tweaker/web"
 	"go.uber.org/zap"
 )
@@ -108,14 +114,83 @@ func main() {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS)))
 
 	// Public file download (for wget/curl from targets)
-	mux.Handle("/dl/", http.StripPrefix("/dl/", http.FileServer(http.Dir(cfg.Files.Directory))))
+	mux.Handle("/dl/", http.StripPrefix("/dl/", handler.PublicDownloadNoListing(cfg.Files.Directory)))
 
-	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
-	log.Info("Server started",
-		zap.String("addr", addr),
-		zap.Int("shell_port", cfg.Shells.ListenPort))
-
-	if err := http.ListenAndServe(addr, middleware.AuthMiddleware(authConfig)(mux)); err != nil {
-		log.Fatal("Server error", zap.Error(err))
+	var svc *hooks.Service
+	if cfg.Hooks.Enabled {
+		svc = hooks.NewService(cfg.Hooks, log)
+		svc.Register(mux)
+	} else {
+		hooks.RegisterDisabled(mux)
 	}
+	mgmt := middleware.SecurityHeaders(middleware.AuthMiddleware(authConfig)(mux))
+
+	stop := make(chan struct{})
+	signals := make(chan os.Signal, 1)
+	if svc != nil {
+		signal.Notify(signals, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+	} else {
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	}
+	var rt atomic.Pointer[hooks.Runtime]
+	go func() {
+		for sig := range signals {
+			if sig != syscall.SIGHUP {
+				log.Info("Stopping", zap.String("signal", sig.String()))
+				signal.Stop(signals)
+				close(stop)
+				return
+			}
+			if cfg.Hooks.TLSCert == "" {
+				continue
+			}
+			r := rt.Load()
+			if r == nil {
+				continue
+			}
+			if err := r.ReloadCert(); err != nil {
+				log.Error("Certificate reload failed", zap.Error(err))
+			} else {
+				log.Info("Certificate reloaded")
+			}
+		}
+	}()
+
+	shellPort := zap.Int("shell_port", cfg.Shells.ListenPort)
+	if svc != nil {
+		r, err := hooks.NewRuntime(cfg.Hooks, cfg.Files.Directory, log, svc, mgmt)
+		if err != nil {
+			log.Fatal("Hooks error", zap.Error(err))
+		}
+		rt.Store(r)
+		r.Start()
+		scheme := "http"
+		if cfg.Hooks.TLSCert != "" {
+			scheme = "https"
+		}
+		log.Info("Hooks started",
+			zap.String("management", scheme+"://"+cfg.Hooks.ManagementHost),
+			zap.String("domain", cfg.Hooks.Domain),
+			zap.Error(svc.StoreErr()),
+			shellPort)
+		<-stop
+		if err := r.Shutdown(); err != nil {
+			log.Error("Hooks shutdown", zap.Error(err))
+		}
+	} else {
+		httpSrv, err := webserver.New(fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port), mgmt)
+		if err != nil {
+			log.Fatal("Server error", zap.Error(err))
+		}
+		log.Info("Server started", zap.String("addr", httpSrv.Addr().String()), shellPort)
+		if err := httpSrv.Serve(stop); err != nil {
+			if errors.Is(err, webserver.ErrStopTimedOut) {
+				log.Warn("Grace period expired, remaining connections closed")
+			} else {
+				log.Fatal("Server error", zap.Error(err))
+			}
+		}
+	}
+	shellManager.Close()
+	log.Info("Server stopped")
 }
